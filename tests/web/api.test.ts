@@ -54,6 +54,15 @@ describe("requests", () => {
     expect(String(replaced.headers["x-correlation-id"])).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it("answers a malformed URL with a problem that does not repeat the URL in its text", async () => {
+    for (const url of ["/%", "/health/%zz", "/v1/%E0%A4%A"]) {
+      const response = await h.app.inject({ method: "GET", url });
+      expect(response.statusCode, url).toBe(400);
+      expect(response.headers["content-type"]).toContain(PROBLEM);
+      expect(response.json()).toMatchObject({ code: "bad_request", detail: "The request URL is invalid", instance: url });
+    }
+  });
+
   it("answers 401 with a Bearer challenge when there is no token", async () => {
     const response = await call("/_probe/whoami", null);
     expect(response.status).toBe(401);
