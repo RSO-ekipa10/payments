@@ -1,0 +1,557 @@
+openapi: 3.1.0
+info:
+  title: Chance payments API
+  version: 0.1.0
+  description: |
+    Deposits and withdrawals of Chance through the external payment API, with the withdrawal saga (plan section 6.6).
+
+    - Every endpoint except the health probes and the provider webhook needs a bearer JWT of the identity provider.
+      Only the roles `trader` and `tenant-admin` deposit and withdraw.
+    - Tenant and user come from the token only (claims `organization` and `sub`), never from the path, the query or
+      the body. Another tenant's or another user's deposit or withdrawal answers `404`, so nobody learns it exists.
+    - **Amounts.** 1 credit = 1 EUR cent. An amount is one positive integer called `amount`, from 1 to 1 000 000, the
+      same here, in the database, in the events, in the debit call and towards the provider. There is no conversion and
+      no currency field; the provider is always called in `EUR`.
+    - `POST /v1/deposits` and `POST /v1/withdrawals` need an `Idempotency-Key`. The same key with the same body from the
+      same user answers with the resource the first call made; the same key with another body answers `409`
+      `idempotency_key_reused`.
+    - The return addresses of the checkout page (`successUrl`, `cancelUrl`) are fixed by the service's configuration.
+      A request cannot set them: a body with any field besides `amount` is a `400`.
+    - Errors are RFC 9457 `application/problem+json`. Every `503` carries `Retry-After`.
+    - A tenant whose schema does not exist yet (its TenantCreated has not been processed) answers `503`
+      `tenant_not_ready` with `Retry-After`.
+    - The gateway routes the prefixes `/v1/deposits`, `/v1/withdrawals` and `/v1/webhooks/payment-provider`; it does not
+      route the health paths.
+servers:
+  - url: http://localhost:8080
+    description: Local run
+tags:
+  - name: Deposits
+    description: Buying credits on the provider's checkout page
+  - name: Withdrawals
+    description: Paying credits out, a saga that refunds when the payout fails
+  - name: Webhooks
+    description: Calls of the payment provider
+  - name: Health
+    description: Kubernetes probes
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/deposits:
+    post:
+      tags: [Deposits]
+      operationId: createDeposit
+      summary: Start a deposit and get the provider's checkout link
+      description: |
+        Trader or tenant admin. A `pending` deposit is committed first. Then, with no database transaction open, the
+        service asks the provider for a checkout session (the deposit id is its idempotency key) and answers with the
+        checkout link; the buyer pays on the provider's page. The provider's webhook or the service's own read-back of
+        the session completes the deposit, never this call. A pending deposit becomes `failed` only when its session
+        reads back as expired or declined, or the provider no longer knows it (reason `expired` or `declined`); a
+        completed session always wins. When the provider cannot be reached the answer is `503` with `Retry-After`: the
+        deposit stays `pending` without a link, the same Idempotency-Key finishes it, and the service creates the
+        session on its own once it can. A deposit still without a session after 30 minutes fails with
+        `provider_unavailable`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDepositRequest'
+      responses:
+        '201':
+          description: Deposit started; the buyer pays at `checkoutUrl`
+          headers:
+            Location:
+              description: Its status link, `/v1/deposits/{id}`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '200':
+          description: The Idempotency-Key and body of an earlier call; the deposit it made, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/deposits/{id}:
+    get:
+      tags: [Deposits]
+      operationId: getDeposit
+      summary: Status of a deposit
+      description: Trader or tenant admin, the caller's own deposits only. The web UI polls it once the buyer is back from the checkout page.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: The deposit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/webhooks/payment-provider:
+    post:
+      tags: [Webhooks]
+      operationId: receiveProviderWebhook
+      summary: Event of the payment provider
+      description: |
+        Public, without a user token: the signature is the only proof of where the call comes from. The header
+        `Provider-Signature: t=<unix seconds>,v1=<hex>` is `HMAC-SHA256(key = the webhook secret, message = "<t>.<raw
+        body>")`, checked over the body exactly as it arrived, in constant time, against every `v1` of the header; a `t`
+        more than 300 seconds away from now is refused. The body is thin: it names the event and the object, nothing else.
+
+        Once the signature holds, the service stores the provider's event id (a repeat answers `200` with status
+        `duplicate` and changes nothing), reads the object back from the provider (`GET`) and acts on the state it
+        reads, never on the event's type. The ids in the object's metadata (tenant, and deposit or withdrawal) are
+        trusted only after the signature check and the read-back.
+      security: []
+      parameters:
+        - name: Provider-Signature
+          in: header
+          required: true
+          description: '`t=<unix seconds>,v1=<hex>`; may hold several `v1` entries'
+          schema:
+            type: string
+            maxLength: 1024
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderEvent'
+      responses:
+        '200':
+          description: Handled, a repeat, or about an object this service does not know; the provider stops retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/withdrawals:
+    post:
+      tags: [Withdrawals]
+      operationId: createWithdrawal
+      summary: Request a withdrawal
+      description: |
+        Trader or tenant admin. The withdrawal is stored as `requested`; then trading is asked to debit the credits
+        (idempotent by the withdrawal id, with a timeout, retries with backoff and a circuit breaker).
+
+        - Trading debited: the withdrawal is `debited` and the answer `202 Accepted` with its status link; a background
+          job sends the payout and ends the saga (`paid_out`, or `failed` and later `refunded`).
+        - Trading answered `409`, too few credits: `rejected`, answered `409` `insufficient_credits`.
+        - The circuit to trading was open before any call went out: nothing is debited, the withdrawal is `rejected`,
+          answered `503` `trading_unavailable` with `Retry-After`.
+        - A timeout or a lost answer after the call went out (the debit may have happened): the withdrawal stays
+          `requested`, answered `202 Accepted` with its status link; a background job repeats the debit with the same
+          key until trading gives a final answer.
+
+        A rejected withdrawal is stored as well: the `409` and `503` answers name it (`withdrawalId`) and carry its
+        link in `Location`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWithdrawalRequest'
+      responses:
+        '202':
+          description: Accepted (`requested` or `debited`); its status link tells the rest
+          headers:
+            Location:
+              description: Its status link, `/v1/withdrawals/{id}`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '200':
+          description: The Idempotency-Key and body of an earlier call that has since reached `paid_out`, `failed` or `refunded`; the withdrawal as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            Rejected for too few credits (`insufficient_credits`, with `withdrawalId`), or the Idempotency-Key came with
+            another body before (`idempotency_key_reused`)
+          headers:
+            Location:
+              description: The status link of the rejected withdrawal (`insufficient_credits` only)
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RejectedWithdrawalProblem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/withdrawals/{id}:
+    get:
+      tags: [Withdrawals]
+      operationId: getWithdrawal
+      summary: Status of a withdrawal
+      description: Trader or tenant admin, the caller's own withdrawals only.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: The withdrawal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /health/startup:
+    get:
+      tags: [Health]
+      operationId: healthStartup
+      summary: Startup probe
+      description: Answers once the service listens, which is after the migrations ran.
+      security: []
+      responses:
+        '200':
+          description: Up
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: healthReady
+      summary: Readiness probe
+      description: The service's own database answers. Not ready (`503`) as soon as the process shuts down.
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: The database does not answer, or the service shuts down
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /health/live:
+    get:
+      tags: [Health]
+      operationId: healthLive
+      summary: Liveness probe
+      description: The process runs and its event loop answers; the database is never asked.
+      security: []
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT of the identity provider, verified against its JWKS (signature, issuer and audience). The tenant is the
+        alias of the token's one organization in the `organization` claim, and the tenant role (`tenant-admin` or
+        `trader`) is the one group of that organization in `organization.<alias>.groups` (`/tenant-admin` or
+        `/trader`); a realm role `tenant-admin` or `trader` counts for nothing.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: '1 to 255 characters of A-Z a-z 0-9 . _ : - ; the same key and body from the same user give the same resource'
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._:-]{1,255}$'
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      description: A deposit or withdrawal of the caller; the id of another user's or tenant's answers 404
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: The request is invalid (no or a malformed Idempotency-Key, an amount outside 1 to 1 000 000, a field the contract does not know); `errors` names the fields
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: The bearer token is missing or invalid; on the webhook, the signature is missing, wrong or too old
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge (never on the webhook)
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: The token has neither `trader` nor `tenant-admin`, or no tenant
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Not found; also the answer for another user's or another tenant's resources
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    IdempotencyKeyReused:
+      description: The Idempotency-Key came with another body before (code `idempotency_key_reused`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: |
+        Try again after `Retry-After`. Codes: `tenant_not_ready` (the tenant's schema does not exist yet),
+        `provider_unavailable` (the payment provider is down and its circuit open), `trading_unavailable` (the circuit to
+        trading is open; the withdrawal was rejected), `identity_provider_unavailable` (the identity provider's signing
+        keys cannot be fetched, so the token cannot be checked; a wrong token is a `401`).
+      headers:
+        Retry-After:
+          description: Seconds to wait before the request is repeated
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          description: URI reference of the problem type
+          examples: ['urn:chance:problem:idempotency-key-reused']
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+          description: The request path
+        code:
+          type: string
+          description: Machine-readable problem code
+          examples: [insufficient_credits]
+        errors:
+          type: array
+          description: The invalid fields of a 400 answer
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+    RejectedWithdrawalProblem:
+      description: A problem that names the stored withdrawal when one was rejected
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            withdrawalId:
+              type: string
+              format: uuid
+              description: Present for `insufficient_credits` and `trading_unavailable`, absent for `idempotency_key_reused`
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up]
+    Amount:
+      type: integer
+      minimum: 1
+      maximum: 1000000
+      description: Credits, which are EUR cents; one unit everywhere, never converted
+    CreateDepositRequest:
+      type: object
+      additionalProperties: false
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+    CreateWithdrawalRequest:
+      type: object
+      additionalProperties: false
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+    Deposit:
+      type: object
+      required: [id, userId, amount, status, checkoutUrl, failureReason, expiresAt, createdAt, updatedAt, completedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        status:
+          type: string
+          enum: [pending, succeeded, failed]
+        checkoutUrl:
+          type: [string, 'null']
+          description: The provider's payment page; null only while the provider has not answered
+        failureReason:
+          type: [string, 'null']
+          enum: [declined, expired, provider_unavailable, null]
+          description: Set when the status is `failed`
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the deposit was due to expire, 30 minutes after it was made. A deposit with a session ends only by the read-back of that session; an open session keeps it pending
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time
+    Withdrawal:
+      type: object
+      required: [id, userId, amount, status, reason, createdAt, updatedAt, completedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        status:
+          type: string
+          enum: [requested, debited, paid_out, rejected, failed, refunded]
+          description: |
+            `requested` (the debit is not known to be done; a job repeats it), `debited` (credits taken, the payout on its
+            way), `paid_out`, `rejected` (nothing debited), `failed` (the payout failed; trading refunds by itself),
+            `refunded` (trading refunded; the saga is over)
+        reason:
+          type: [string, 'null']
+          enum: [insufficient_credits, trading_unavailable, forced, declined, payout_lost, null]
+          description: Set when the status is `rejected`, `failed` or `refunded`
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Set for `paid_out`, `rejected` and `refunded`
+    ProviderEvent:
+      type: object
+      description: The thin body of the provider's webhook, as the provider's contract defines it
+      required: [id, type, created, data]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Event id (`evt_` and 24 characters), the same in every delivery attempt of the event
+        type:
+          type: string
+          enum:
+            - checkout.session.completed
+            - checkout.session.declined
+            - checkout.session.expired
+            - payout.paid
+            - payout.failed
+        created:
+          type: string
+          format: date-time
+        data:
+          type: object
+          required: [object, id]
+          properties:
+            object:
+              type: string
+              enum: [checkout_session, payout]
+            id:
+              type: string
+              minLength: 1
+              maxLength: 255
+    WebhookAck:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [processed, duplicate, ignored]

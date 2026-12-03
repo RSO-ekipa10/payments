@@ -1,9 +1,11 @@
 # payments
 
 The payments service of **Chance**: deposits and withdrawals of credits through an external payment API, and the
-withdrawal saga with its refund. It is built from the tenants service, so it has the same layout, the same conventions
-and the same tooling: one PostgreSQL schema per tenant plus a shared one, a transactional outbox, RFC 9457 errors,
-health probes, and Clean Architecture layers enforced by ESLint.
+withdrawal saga with its refund. It starts from the tenants service's template: the same layout and tooling, token
+checks, RFC 9457 errors, health probes, and Clean Architecture layers that ESLint enforces.
+
+The contracts come first and are in [`contracts/`](contracts/README.md): the API, the events, and two proposals for the
+owner of trading. 1 credit is 1 EUR cent everywhere.
 
 ## Configuration
 
