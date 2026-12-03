@@ -1,0 +1,7 @@
+apiVersion: v2
+name: payments
+description: Payments of Chance (deposits and withdrawals through the external payment API, withdrawal saga).
+type: application
+# Bump the chart version with every chart change; the pipeline sets the image tag (sha-<commit>).
+version: 0.1.0
+appVersion: "0.1.0"
