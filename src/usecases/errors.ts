@@ -1,0 +1,54 @@
+// Errors of the use cases, free of any transport. Only src/web turns them into HTTP status codes.
+export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unavailable";
+
+export interface FieldError {
+  field: string;
+  message: string;
+}
+
+export class UseCaseError extends Error {
+  constructor(
+    readonly kind: UseCaseErrorKind,
+    /** Stable code a client can act on, e.g. "idempotency_key_reused". */
+    readonly code: string,
+    message: string,
+    readonly fields: readonly FieldError[] = [],
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
+export class ValidationFailed extends UseCaseError {
+  constructor(fields: readonly FieldError[], message = "The request is invalid") {
+    super("validation", "validation_failed", message, fields);
+  }
+}
+
+export class NotFound extends UseCaseError {
+  constructor(code: string, message: string) {
+    super("not_found", code, message);
+  }
+}
+
+export class Conflict extends UseCaseError {
+  constructor(code: string, message: string) {
+    super("conflict", code, message);
+  }
+}
+
+/**
+ * Something the request needs is missing right now (a tenant without its schema yet, a dependency whose circuit is
+ * open). The caller asks again after `retryAfterSeconds`; the web layer answers 503 with Retry-After.
+ */
+export class Unavailable extends UseCaseError {
+  constructor(
+    code: string,
+    message: string,
+    readonly retryAfterSeconds: number,
+    options?: ErrorOptions,
+  ) {
+    super("unavailable", code, message, [], options);
+  }
+}

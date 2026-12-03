@@ -1,0 +1,33 @@
+# payments
+
+The payments service of **Chance**: deposits and withdrawals of credits through an external payment API, and the
+withdrawal saga with its refund. It is built from the tenants service, so it has the same layout, the same conventions
+and the same tooling: one PostgreSQL schema per tenant plus a shared one, a transactional outbox, RFC 9457 errors,
+health probes, and Clean Architecture layers enforced by ESLint.
+
+## Configuration
+
+Environment variables, checked at start (`src/config.ts`): a production run stops with a message that names every
+missing or wrong setting (values are never printed). Only `APP_ENV=local` may leave the infrastructure ones out; it
+then keeps data in memory and logs events.
+
+| Variable | Secret | Meaning |
+|---|---|---|
+| `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
+| `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
+| `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service |
+| `NATS_URL` | no | NATS server with JetStream |
+| `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
+| `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
+
+In the cluster the Secret `payments-env` holds `DATABASE_URL`; the other settings are in the chart's ConfigMap.
+
+## Run and test
+
+```bash
+npm ci
+npm run lint
+npm run typecheck
+npm test                      # unit and web tests; npm test -- --coverage for the 80 % gate
+npm run build && npm start
+```

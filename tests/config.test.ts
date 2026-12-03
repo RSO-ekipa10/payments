@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import { ConfigError, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
+
+const production = {
+  DATABASE_URL: "postgres://app:pw@db:5432/payments",
+  NATS_URL: "nats://nats:4222",
+  AUTH_JWKS_URL: "http://keycloak:8080/realms/chance/protocol/openid-connect/certs",
+  AUTH_ISSUER: "http://keycloak:8080/realms/chance",
+  AUTH_AUDIENCE: "chance",
+};
+
+const problemsOf = (env: NodeJS.ProcessEnv): string[] => {
+  try {
+    loadConfig(env);
+  } catch (error) {
+    if (error instanceof ConfigError) return [...error.problems];
+    throw error;
+  }
+  return [];
+};
+
+describe("loadConfig", () => {
+  it("reads a complete production configuration and applies the defaults", () => {
+    expect(loadConfig(production)).toMatchObject({
+      appEnv: "production",
+      isLocal: false,
+      port: 8080,
+      logLevel: "info",
+      databaseUrl: production.DATABASE_URL,
+      databasePoolMax: 5,
+      natsUrl: production.NATS_URL,
+      auth: { audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
+      shutdownDelayMs: 5000,
+    });
+  });
+
+  it("names every missing setting of a production run at once, without printing a value", () => {
+    const problems = problemsOf({});
+    for (const name of ["DATABASE_URL", "NATS_URL", "AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE"]) {
+      expect(problems.some((problem) => problem.startsWith(`${name} is required`)), name).toBe(true);
+    }
+  });
+
+  it("allows a local run with nothing set: memory and local token settings", () => {
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({
+      isLocal: true,
+      databaseUrl: null,
+      natsUrl: null,
+      shutdownDelayMs: 0,
+      auth: { issuer: "http://localhost:8081/realms/chance", audience: "chance" },
+    });
+  });
+
+  it("refuses a URL with the wrong scheme", () => {
+    expect(problemsOf({ ...production, DATABASE_URL: "mysql://db/payments" })).toEqual([expect.stringContaining("DATABASE_URL must be a URL starting with postgres://")]);
+  });
+
+  it("checks the integer settings against their ranges", () => {
+    expect(problemsOf({ ...production, PORT: "0" })).toEqual(["PORT must be an integer from 1 to 65535"]);
+    expect(problemsOf({ ...production, PORT: "80.5" })).toEqual(["PORT must be an integer from 1 to 65535"]);
+    expect(problemsOf({ ...production, DATABASE_POOL_MAX: "100" })).toEqual(["DATABASE_POOL_MAX must be an integer from 1 to 50"]);
+  });
+
+  it("limits the drain delay to what fits the chart's 30 seconds", () => {
+    expect(loadConfig({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) }).shutdownDelayMs).toBe(MAX_SHUTDOWN_DELAY_MS);
+    expect(problemsOf({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS + 1) })).toEqual([`SHUTDOWN_DELAY_MS must be an integer from 0 to ${MAX_SHUTDOWN_DELAY_MS}`]);
+  });
+
+  it("refuses an APP_ENV that is not lowercase words", () => {
+    expect(problemsOf({ ...production, APP_ENV: "Prod!" })).toEqual(["APP_ENV must be lowercase letters, digits and dashes"]);
+  });
+
+  it("does not take the token settings from a local default outside a local run", () => {
+    expect(problemsOf({ ...production, AUTH_ISSUER: "" })).toEqual([expect.stringContaining("AUTH_ISSUER is required")]);
+    expect(loadConfig({ ...production, AUTH_ROLES_CLAIM: "roles", AUTH_TENANT_CLAIM: "tenant" }).auth).toMatchObject({ rolesClaim: "roles", tenantClaim: "tenant" });
+  });
+});
