@@ -1,0 +1,407 @@
+asyncapi: 3.0.0
+info:
+  title: Chance payments events
+  version: 0.1.0
+  description: |
+    The integration events of payments on NATS JetStream.
+
+    - CloudEvents 1.0 in structured JSON mode: the message body is the whole CloudEvent.
+    - Published on the stream `PAYMENTS`: subjects `chance.payments.>`, file storage, limits retention, by default 30
+      days (`STREAM_MAX_AGE_DAYS`, equal in every service, so a consumer started later still finds older events), a
+      duplicate window of 2 minutes. The NATS header `Nats-Msg-Id` carries the event `id`.
+    - A published message's subject is `chance.payments.<Event>.<tenantId>`.
+    - Consumed: `TenantCreated` (stream `TENANTS`, from tenants) and `WithdrawalRefunded` (stream `TRADING`, **a
+      proposal** to the owner of trading and not agreed yet: payments starts and keeps running while there is no
+      stream `TRADING`, and retries until there is one).
+    - At-least-once delivery, in order within a tenant: consumers drop duplicates by the event `id`, take the tenant
+      from `tenantid` and ignore fields they do not know.
+    - **Amounts.** `amount` is credits, which are EUR cents: one positive integer from 1 to 1 000 000.
+    - Events carry ids and amounts, never people's names or e-mails.
+defaultContentType: application/json
+servers:
+  nats:
+    host: nats:4222
+    protocol: nats
+    description: NATS with JetStream, reached by its Kubernetes service name (localhost:4222 in a local run)
+
+channels:
+  depositSucceeded:
+    address: chance.payments.DepositSucceeded.{tenantId}
+    description: A deposit was paid; trading adds the credits to the user's balance
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      DepositSucceeded:
+        $ref: '#/components/messages/DepositSucceeded'
+  depositFailed:
+    address: chance.payments.DepositFailed.{tenantId}
+    description: A deposit was declined or ran out of time
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      DepositFailed:
+        $ref: '#/components/messages/DepositFailed'
+  withdrawalSucceeded:
+    address: chance.payments.WithdrawalSucceeded.{tenantId}
+    description: A withdrawal was paid out
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      WithdrawalSucceeded:
+        $ref: '#/components/messages/WithdrawalSucceeded'
+  withdrawalFailed:
+    address: chance.payments.WithdrawalFailed.{tenantId}
+    description: The payout of a debited withdrawal failed; trading gives the credits back (the compensation)
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      WithdrawalFailed:
+        $ref: '#/components/messages/WithdrawalFailed'
+  tenantCreated:
+    address: chance.tenants.TenantCreated.{tenantId}
+    description: Consumed from the stream TENANTS. Payments creates and migrates the tenant's schema, idempotent through an inbox
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      TenantCreated:
+        $ref: '#/components/messages/TenantCreated'
+  withdrawalRefunded:
+    address: chance.trading.WithdrawalRefunded.{tenantId}
+    description: PROPOSAL. Consumed from the stream TRADING. Trading gave back the credits of a failed withdrawal; payments marks it refunded
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      WithdrawalRefunded:
+        $ref: '#/components/messages/WithdrawalRefunded'
+
+operations:
+  publishDepositSucceeded:
+    action: send
+    channel:
+      $ref: '#/channels/depositSucceeded'
+    summary: Written in the transaction that marks the deposit succeeded
+  publishDepositFailed:
+    action: send
+    channel:
+      $ref: '#/channels/depositFailed'
+    summary: Written in the transaction that marks the deposit failed
+  publishWithdrawalSucceeded:
+    action: send
+    channel:
+      $ref: '#/channels/withdrawalSucceeded'
+    summary: Written in the transaction that marks the withdrawal paid out
+  publishWithdrawalFailed:
+    action: send
+    channel:
+      $ref: '#/channels/withdrawalFailed'
+    summary: Written in the transaction that marks the withdrawal failed
+  receiveTenantCreated:
+    action: receive
+    channel:
+      $ref: '#/channels/tenantCreated'
+    summary: Creates the tenant's schema; the event id is stored in the same transaction
+  receiveWithdrawalRefunded:
+    action: receive
+    channel:
+      $ref: '#/channels/withdrawalRefunded'
+    summary: PROPOSAL. Marks the withdrawal refunded; the event id is stored in the same transaction
+
+components:
+  messages:
+    DepositSucceeded:
+      name: DepositSucceeded
+      title: Deposit succeeded
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/DepositSucceededEvent'
+    DepositFailed:
+      name: DepositFailed
+      title: Deposit failed
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/DepositFailedEvent'
+    WithdrawalSucceeded:
+      name: WithdrawalSucceeded
+      title: Withdrawal succeeded
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/WithdrawalSucceededEvent'
+    WithdrawalFailed:
+      name: WithdrawalFailed
+      title: Withdrawal failed
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/WithdrawalFailedEvent'
+    TenantCreated:
+      name: TenantCreated
+      title: Tenant created (consumed)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/TenantCreatedEvent'
+    WithdrawalRefunded:
+      name: WithdrawalRefunded
+      title: Withdrawal refunded (consumed, proposal)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/WithdrawalRefundedEvent'
+
+  schemas:
+    NatsHeaders:
+      type: object
+      required: [Nats-Msg-Id]
+      properties:
+        Nats-Msg-Id:
+          type: string
+          format: uuid
+          description: The CloudEvent id; JetStream drops a repeated id within the duplicate window
+    Amount:
+      type: integer
+      minimum: 1
+      maximum: 1000000
+      description: Credits, which are EUR cents
+    CloudEventEnvelope:
+      type: object
+      description: The CloudEvents 1.0 attributes every event of this service has
+      required:
+        - specversion
+        - id
+        - source
+        - type
+        - subject
+        - time
+        - datacontenttype
+        - tenantid
+        - correlationid
+        - causationid
+        - data
+      properties:
+        specversion:
+          type: string
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+          description: A UUIDv7; consumers drop duplicates by it
+        source:
+          type: string
+          const: /chance/payments
+        type:
+          type: string
+          pattern: '^si\.chance\.payments\.[A-Za-z]+\.v[0-9]+$'
+        subject:
+          type: string
+          description: '`deposit/<depositId>` or `withdrawal/<withdrawalId>`'
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          type: string
+          const: application/json
+        tenantid:
+          type: string
+          format: uuid
+          description: The tenant (extension attribute)
+        correlationid:
+          type: string
+          minLength: 1
+          description: Ties the events of one business operation together (extension attribute)
+        causationid:
+          type: string
+          minLength: 1
+          description: The request or event that caused this one (extension attribute)
+        data:
+          type: object
+    DepositSucceededData:
+      type: object
+      additionalProperties: false
+      required: [depositId, tenantId, userId, amount, succeededAt]
+      properties:
+        depositId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        succeededAt:
+          type: string
+          format: date-time
+    DepositFailedData:
+      type: object
+      additionalProperties: false
+      required: [depositId, tenantId, userId, amount, reason, failedAt]
+      properties:
+        depositId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        reason:
+          type: string
+          enum: [declined, expired, provider_unavailable]
+        failedAt:
+          type: string
+          format: date-time
+    WithdrawalSucceededData:
+      type: object
+      additionalProperties: false
+      required: [withdrawalId, tenantId, userId, amount, paidOutAt]
+      properties:
+        withdrawalId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        paidOutAt:
+          type: string
+          format: date-time
+    WithdrawalFailedData:
+      type: object
+      additionalProperties: false
+      required: [withdrawalId, tenantId, userId, amount, reason, failedAt]
+      properties:
+        withdrawalId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        reason:
+          type: string
+          enum: [forced, declined, payout_lost]
+        failedAt:
+          type: string
+          format: date-time
+    DepositSucceededEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.payments.DepositSucceeded.v1
+            subject:
+              pattern: '^deposit/'
+            data:
+              $ref: '#/components/schemas/DepositSucceededData'
+    DepositFailedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.payments.DepositFailed.v1
+            subject:
+              pattern: '^deposit/'
+            data:
+              $ref: '#/components/schemas/DepositFailedData'
+    WithdrawalSucceededEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.payments.WithdrawalSucceeded.v1
+            subject:
+              pattern: '^withdrawal/'
+            data:
+              $ref: '#/components/schemas/WithdrawalSucceededData'
+    WithdrawalFailedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.payments.WithdrawalFailed.v1
+            subject:
+              pattern: '^withdrawal/'
+            data:
+              $ref: '#/components/schemas/WithdrawalFailedData'
+    ConsumedEnvelope:
+      type: object
+      description: |
+        What payments reads of an event it consumes. The attributes it leaves alone are not listed; unknown attributes
+        and data fields are ignored.
+      required: [specversion, id, type, tenantid, data]
+      properties:
+        specversion:
+          type: string
+          const: '1.0'
+        id:
+          type: string
+          minLength: 1
+          description: Duplicates are dropped by it; it is stored in the inbox
+        type:
+          type: string
+        tenantid:
+          type: string
+          format: uuid
+        data:
+          type: object
+    TenantCreatedEvent:
+      description: Published by tenants on the stream TENANTS (subject `chance.tenants.TenantCreated.<tenantId>`)
+      allOf:
+        - $ref: '#/components/schemas/ConsumedEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.TenantCreated.v1
+            data:
+              type: object
+              required: [tenantId]
+              properties:
+                tenantId:
+                  type: string
+                  format: uuid
+    WithdrawalRefundedEvent:
+      description: |
+        PROPOSAL to the owner of trading. Published by trading on the stream `TRADING` (subject
+        `chance.trading.WithdrawalRefunded.<tenantId>`) once it gave back the credits of a withdrawal that payments
+        reported as failed. Idempotent on trading's side: one event per withdrawal id.
+      allOf:
+        - $ref: '#/components/schemas/ConsumedEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.trading.WithdrawalRefunded.v1
+            data:
+              type: object
+              required: [withdrawalId, userId, amount]
+              properties:
+                withdrawalId:
+                  type: string
+                  format: uuid
+                userId:
+                  type: string
+                amount:
+                  $ref: '#/components/schemas/Amount'

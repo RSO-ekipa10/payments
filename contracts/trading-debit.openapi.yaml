@@ -1,0 +1,165 @@
+openapi: 3.1.0
+info:
+  title: Chance trading debit endpoint (PROPOSAL)
+  version: 0.1.0-proposal
+  description: |
+    **Proposal.** The one synchronous call of the withdrawal saga (plan FL-C step 2), from payments to trading. The
+    owner of trading has not agreed to it yet; payments is built and tested against a fake trading that implements
+    exactly this file (an HTTP server in the tests, an in-memory fake for `APP_ENV=local`).
+
+    - `POST /v1/internal/debits` takes credits from a user's balance for a withdrawal. It is **idempotent by
+      `withdrawalId`**: a repeat with the same id answers the same and debits nothing more, so payments may repeat it
+      after a timeout or a lost answer until it gets a final one.
+    - Final answers are `200` (debited) and `409` (too few credits). Anything else (a timeout, a connection error, a
+      `5xx`, an open circuit) is not final: the withdrawal stays `requested` and payments tries again. Another `4xx`
+      (`400`, `403`, `422`) is not final either: nothing was debited for this body, but one side needs a fix (a bug of
+      payments, the client or audience of the token). The withdrawal waits in `requested`, the job tries again with
+      backoff and keeps the answer as its last error, and no withdrawal is rejected for a configuration mistake.
+    - Payments sends the header `Idempotency-Key` with the `withdrawalId` (plan REL-03); trading accepts the call
+      without it as well.
+    - The caller authenticates with a Keycloak client-credentials token of the client `payments` (audience `chance`)
+      as a bearer token. The route is internal: the gateway does not route `/v1/internal`.
+    - The debit's tenant is `tenantId` of the body. It comes from payments' own withdrawal record, never from a user
+      (plan section 9).
+    - **Amounts.** 1 credit = 1 EUR cent; `amount` is one positive integer from 1 to 1 000 000.
+    - Refunding a failed payout is no call: payments publishes `WithdrawalFailed`, trading refunds by itself and
+      publishes `WithdrawalRefunded` (in `asyncapi.yaml`, a proposal as well).
+servers:
+  - url: http://trading:8081
+    description: Trading by its Kubernetes service name, on trading's internal port
+security:
+  - serviceToken: []
+
+paths:
+  /v1/internal/debits:
+    post:
+      operationId: debitCredits
+      summary: Debit credits for a withdrawal, idempotent by withdrawalId
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: The `withdrawalId` of the body (payments always sends it); any other value is a `400`
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebitRequest'
+      responses:
+        '200':
+          description: The credits are debited, by this call or an earlier one with the same `withdrawalId`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DebitResult'
+        '400':
+          description: The request is invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The service token is missing or invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The token is not the client `payments`'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: |
+            The user has too few credits (code `insufficient_credits`). Final for this `withdrawalId`: a repeat answers
+            `409` again while nothing was debited for it, and a debit that happened never turns into a `409`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: |
+            The `withdrawalId` was debited or refused before with another body (code `idempotency_key_reused`). Payments
+            never causes it (a withdrawal has one body), and it is not final for payments: the withdrawal stays
+            `requested`, with the answer as its last error for someone to look at.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Trading cannot answer now; payments repeats the call with the same `withdrawalId`
+          headers:
+            Retry-After:
+              description: Seconds to wait before the request is repeated
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+components:
+  securitySchemes:
+    serviceToken:
+      type: oauth2
+      description: Client credentials of the identity provider's client `payments` (audience `chance`), sent as a bearer token
+      flows:
+        clientCredentials:
+          tokenUrl: http://identity:8080/realms/chance/protocol/openid-connect/token
+          scopes: {}
+
+  schemas:
+    DebitRequest:
+      type: object
+      additionalProperties: false
+      required: [withdrawalId, tenantId, userId, amount]
+      properties:
+        withdrawalId:
+          type: string
+          format: uuid
+          description: The debit's idempotency key
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          minLength: 1
+          maxLength: 255
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: Credits, which are EUR cents
+    DebitResult:
+      type: object
+      required: [withdrawalId, status]
+      properties:
+        withdrawalId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [debited]
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          examples: [insufficient_credits]
