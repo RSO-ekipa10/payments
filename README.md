@@ -82,6 +82,7 @@ then keeps data in memory and logs events.
 | `RUNTIME_CONFIG_POLL_MS` | no | How often the runtime file is read besides the watch (10000; 1000 to 3600000) |
 | `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.forcePayoutFailure` of the chart, never an environment variable |
 | `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
+| `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |

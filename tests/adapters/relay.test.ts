@@ -4,6 +4,7 @@ import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import type { RelayOptions } from "../../src/adapters/outbox/relay.js";
 import { depositSucceededEvent } from "../../src/domain/events.js";
 import { eventContext, outboxMessage } from "../../src/usecases/support.js";
+import { eventually } from "../support/eventually.js";
 import { TENANT_A, caller, createCore } from "../support/harness.js";
 
 type Core = ReturnType<typeof createCore>;
@@ -27,15 +28,6 @@ async function withEvents(count: number, options: Partial<RelayOptions> = {}) {
 }
 
 const amounts = (publisher: MemoryEventPublisher) => publisher.published.map((message) => (message.event.data as { amount: number }).amount);
-
-/** Polls the condition until it holds; fails after `ms`. */
-async function eventually(condition: () => boolean, ms = 2000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error("the condition did not come true in time");
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-}
 
 describe("OutboxRelay", () => {
   it("publishes the rows oldest first under their subjects, with the event id as message id, and marks them", async () => {
@@ -218,7 +210,7 @@ describe("OutboxRelay", () => {
       await eventually(() => logger.lines.some((line) => line.level === "warn"));
       await relay.stop();
 
-      expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", message: expect.stringContaining("trying again later") }));
+      expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: expect.objectContaining({ loop: "outbox relay" }) }));
     });
   });
 });

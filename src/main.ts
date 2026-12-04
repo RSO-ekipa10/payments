@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { RuntimeConfig } from "./adapters/config/runtime-config.js";
+import { JobRunner } from "./adapters/jobs/job-runner.js";
 import { ClientCredentialsToken } from "./adapters/keycloak/client-credentials-token.js";
 import { FakePaymentProvider } from "./adapters/memory/fake-provider.js";
 import { FakeTrading } from "./adapters/memory/fake-trading.js";
@@ -14,7 +15,7 @@ import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { TradingClient } from "./adapters/trading/trading-client.js";
-import { DAY_MS } from "./adapters/retention.js";
+import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
@@ -127,6 +128,8 @@ async function main(): Promise<void> {
     publisher = new MemoryEventPublisher(logger);
   }
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, retentionMs });
+  // Deposit checks, debit retries and payouts; the ids of consumed events outlive the messages of the streams.
+  const jobs = new JobRunner({ deps, pollMs: config.jobPollMs, retentionMs: idRetentionMs(config.streamMaxAgeDays) });
 
   // Consumed events. Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
   const consumer =
@@ -160,6 +163,7 @@ async function main(): Promise<void> {
   await app.listen({ host: "0.0.0.0", port: config.port });
   consumer?.start();
   relay.start();
+  jobs.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
@@ -172,6 +176,7 @@ async function main(): Promise<void> {
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
+        await jobs.stop();
         runtimeConfig.stop();
         await consumer?.stop();
       },

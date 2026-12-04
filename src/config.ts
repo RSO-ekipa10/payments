@@ -72,6 +72,8 @@ export interface Config {
   runtimeConfigPollMs: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
+  /** The background jobs' pause when nothing more is due (deposit checks, debit retries, payouts). */
+  jobPollMs: number;
   /**
    * How long the PAYMENTS stream keeps a message, and the outbox a published row; the same in every service, so one
    * deployed later still reads the older events.
@@ -225,6 +227,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     runtimeConfigDir: text("RUNTIME_CONFIG_DIR") ?? null,
     runtimeConfigPollMs: integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
+    jobPollMs: integer("JOB_POLL_MS", 1000, 50, 60_000),
     streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", 30, 1, 365),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
