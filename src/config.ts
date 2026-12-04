@@ -1,5 +1,10 @@
 // Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
 // with one message naming every problem; values are never printed (they may hold passwords).
+// The runtime keys (ADR-037: log level, force-payout-failure) are read here as their startup values, defaults then
+// environment; the watcher of RUNTIME_CONFIG_DIR/runtime.json changes them while the service runs.
+
+/** The file in RUNTIME_CONFIG_DIR that holds the runtime keys. */
+export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
 
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
@@ -25,6 +30,14 @@ export interface Config {
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
   localTenantIds: string[];
+  /** Runtime key: payments declines payouts itself (the refund path of the saga). This is its startup value. */
+  forcePayoutFailure: boolean;
+  /** The runtime keys the environment set: they win over the watched file. */
+  runtimeKeysFromEnv: ("forcePayoutFailure" | "logLevel")[];
+  /** The mounted directory of runtime.json; null: no file is watched and the startup values stay. */
+  runtimeConfigDir: string | null;
+  /** The file is also read this often, since a ConfigMap update swaps a link that a watch can miss. */
+  runtimeConfigPollMs: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
   /**
@@ -63,6 +76,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const text = (name: string): string | undefined => {
     const value = env[name]?.trim();
     return value ? value : undefined;
+  };
+  const flag = (name: string, fallback: boolean): boolean => {
+    const value = text(name);
+    if (value === undefined) return fallback;
+    if (value === "true" || value === "false") return value === "true";
+    problems.push(`${name} must be true or false`);
+    return fallback;
   };
   const integer = (name: string, fallback: number, min: number, max: number): number => {
     const raw = text(name);
@@ -133,6 +153,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     natsUrl,
     auth,
     localTenantIds: localTenantIds.map((id) => id.toLowerCase()),
+    forcePayoutFailure: flag("FORCE_PAYOUT_FAILURE", false),
+    runtimeKeysFromEnv: [...(text("FORCE_PAYOUT_FAILURE") === undefined ? [] : ["forcePayoutFailure" as const]), ...(text("LOG_LEVEL") === undefined ? [] : ["logLevel" as const])],
+    runtimeConfigDir: text("RUNTIME_CONFIG_DIR") ?? null,
+    runtimeConfigPollMs: integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", 30, 1, 365),
     // A local run gets no traffic routed to it, so it does not wait.

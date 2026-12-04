@@ -29,6 +29,10 @@ describe("loadConfig", () => {
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
       localTenantIds: [],
+      forcePayoutFailure: false,
+      runtimeKeysFromEnv: [],
+      runtimeConfigDir: null,
+      runtimeConfigPollMs: 10_000,
       outboxPollMs: 300,
       streamMaxAgeDays: 30,
       natsUrl: production.NATS_URL,
@@ -76,6 +80,23 @@ describe("loadConfig", () => {
   it("limits the drain delay to what fits the chart's 30 seconds", () => {
     expect(loadConfig({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) }).shutdownDelayMs).toBe(MAX_SHUTDOWN_DELAY_MS);
     expect(problemsOf({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS + 1) })).toEqual([`SHUTDOWN_DELAY_MS must be an integer from 0 to ${MAX_SHUTDOWN_DELAY_MS}`]);
+  });
+
+  it("reads the runtime keys as startup values, and notes which the environment set", () => {
+    expect(loadConfig({ ...production, FORCE_PAYOUT_FAILURE: "true", LOG_LEVEL: "debug" })).toMatchObject({
+      forcePayoutFailure: true,
+      logLevel: "debug",
+      runtimeKeysFromEnv: ["forcePayoutFailure", "logLevel"],
+    });
+    expect(problemsOf({ ...production, FORCE_PAYOUT_FAILURE: "yes" })).toEqual(["FORCE_PAYOUT_FAILURE must be true or false"]);
+  });
+
+  it("reads where the watched file is and how often it is polled", () => {
+    expect(loadConfig({ ...production, RUNTIME_CONFIG_DIR: "/etc/payments/runtime", RUNTIME_CONFIG_POLL_MS: "5000" })).toMatchObject({
+      runtimeConfigDir: "/etc/payments/runtime",
+      runtimeConfigPollMs: 5000,
+    });
+    expect(problemsOf({ ...production, RUNTIME_CONFIG_POLL_MS: "999" })).toEqual([expect.stringContaining("RUNTIME_CONFIG_POLL_MS")]);
   });
 
   it("names tenants to provision at start in a local run only, and only as UUIDs", () => {

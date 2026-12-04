@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
+import { RuntimeConfig } from "./adapters/config/runtime-config.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
@@ -9,7 +11,7 @@ import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
-import { ConfigError, loadConfig } from "./config.js";
+import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
@@ -50,6 +52,21 @@ async function main(): Promise<void> {
   }
   const logger = createLogger(config.logLevel);
   logger.info({ appEnv: config.appEnv }, "Starting payments");
+
+  // The runtime keys (ADR-037) of the mounted file; the log level applies at once, the force-payout-failure flag is
+  // read through `runtimeConfig` by the code that sends payouts.
+  const runtimeConfig = new RuntimeConfig({
+    filePath: config.runtimeConfigDir === null ? null : join(config.runtimeConfigDir, RUNTIME_CONFIG_FILE_NAME),
+    pollMs: config.runtimeConfigPollMs,
+    startup: { forcePayoutFailure: config.forcePayoutFailure, logLevel: config.logLevel },
+    fromEnv: config.runtimeKeysFromEnv,
+    validLogLevels: LOG_LEVELS,
+    logger,
+    onLogLevel: (level) => {
+      logger.level = level;
+    },
+  });
+  await runtimeConfig.start();
 
   // Adapters. Without a database (local only) everything stays in memory.
   let store: Store;
@@ -128,6 +145,7 @@ async function main(): Promise<void> {
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
+        runtimeConfig.stop();
         await consumer?.stop();
       },
       closeEvents: async () => {

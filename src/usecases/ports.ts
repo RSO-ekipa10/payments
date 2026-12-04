@@ -151,6 +151,12 @@ export interface EventPublisher {
  */
 export type ConsumedEventHandler = (event: ReceivedEvent) => Promise<void>;
 
+/** Settings that change while the service runs (ADR-037), read anew each time they are needed. */
+export interface RuntimeSettings {
+  /** Payments declines new payouts itself, to show the refund path of the saga. */
+  forcePayoutFailure(): boolean;
+}
+
 export interface Logger {
   info(fields: object, message?: string): void;
   warn(fields: object, message?: string): void;
