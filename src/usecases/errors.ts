@@ -40,6 +40,9 @@ export class Conflict extends UseCaseError {
   }
 }
 
+/** How long a caller waits before asking again for a tenant whose schema is still being made. */
+export const TENANT_NOT_READY_RETRY_SECONDS = 5;
+
 /**
  * Something the request needs is missing right now (a tenant without its schema yet, a dependency whose circuit is
  * open). The caller asks again after `retryAfterSeconds`; the web layer answers 503 with Retry-After.
@@ -52,6 +55,13 @@ export class Unavailable extends UseCaseError {
     options?: ErrorOptions,
   ) {
     super("unavailable", code, message, [], options);
+  }
+}
+
+/** The tenant has no schema yet: its TenantCreated is not handled. Answered 503 with Retry-After. */
+export class TenantNotReady extends Unavailable {
+  constructor(readonly tenantId: string) {
+    super("tenant_not_ready", "The tenant is not ready yet, try again shortly", TENANT_NOT_READY_RETRY_SECONDS);
   }
 }
 

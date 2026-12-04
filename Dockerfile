@@ -23,6 +23,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY --from=build /app/dist ./dist
+# The SQL is read at start; the runner finds it beside dist/.
+COPY migrations ./migrations
 
 # The base image's unprivileged user; the chart enforces a non-root user and a read-only file system as well.
 USER node
