@@ -135,6 +135,14 @@ describe("mapping of use-case errors to problems", () => {
     expect(invalid.body).toMatchObject({ code: "validation_failed", errors: [{ field: "amount", message: "is required" }] });
   });
 
+  it("maps a broken rule of the domain to the use-case error a caller can act on", async () => {
+    expect((await call("/_probe/amount?amount=250", token)).body).toEqual({ amount: 250 });
+    for (const amount of ["0", "10.5", "1000001", "abc", ""]) {
+      const refused = await call(`/_probe/amount?amount=${amount}`, token);
+      expect(refused, amount).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field: "amount" }] } });
+    }
+  });
+
   it("answers an unexpected error with a 500 that does not say what failed", async () => {
     const response = await call("/_probe/boom", token);
     expect(response.status).toBe(500);

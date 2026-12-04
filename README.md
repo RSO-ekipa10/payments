@@ -5,7 +5,14 @@ withdrawal saga with its refund. It starts from the tenants service's template: 
 checks, RFC 9457 errors, health probes, and Clean Architecture layers that ESLint enforces.
 
 The contracts come first and are in [`contracts/`](contracts/README.md): the API, the events, and two proposals for the
-owner of trading. 1 credit is 1 EUR cent everywhere.
+owner of trading.
+
+## Money
+
+1 credit is 1 EUR cent, everywhere: in the API, the tables, the events, the debit at trading and the calls to the
+payment provider. An amount is always one integer called `amount`, from 1 to 1 000 000 (the provider's own limits), so
+nothing converts between units. Anything else (a string, a fraction, 0, a negative number) is a `400` that names the
+field (`src/domain/amount.ts`).
 
 ## Configuration
 

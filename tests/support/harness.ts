@@ -3,7 +3,8 @@ import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
 import { createLogger } from "../../src/logger.js";
 import type { Logger } from "../../src/usecases/ports.js";
-import { Conflict, NotFound, Unavailable, ValidationFailed } from "../../src/usecases/errors.js";
+import { parseAmount } from "../../src/domain/amount.js";
+import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
 import { authenticate, requireAuth, requireTenantUser } from "../../src/web/auth.js";
 import type { AuthOptions } from "../../src/web/auth.js";
 import { buildApp } from "../../src/web/app.js";
@@ -46,6 +47,10 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
   app.get("/_probe/invalid", { onRequest }, () => {
     throw new ValidationFailed([{ field: "amount", message: "is required" }]);
   });
+  // ?amount=... as a string on purpose: the domain refuses anything but a number.
+  app.get<{ Querystring: { amount?: string } }>("/_probe/amount", { onRequest }, (request) => ({
+    amount: guardDomain(() => parseAmount(request.query.amount === undefined ? undefined : Number(request.query.amount))),
+  }));
   app.get("/_probe/boom", { onRequest }, () => {
     throw new Error("something unexpected");
   });

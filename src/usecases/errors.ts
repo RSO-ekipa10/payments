@@ -1,3 +1,5 @@
+import { DomainError } from "../domain/errors.js";
+
 // Errors of the use cases, free of any transport. Only src/web turns them into HTTP status codes.
 export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unavailable";
 
@@ -50,5 +52,22 @@ export class Unavailable extends UseCaseError {
     options?: ErrorOptions,
   ) {
     super("unavailable", code, message, [], options);
+  }
+}
+
+/** What a broken domain rule means for the caller. */
+export function fromDomainError(error: DomainError): UseCaseError {
+  switch (error.code) {
+    case "invalid_amount":
+      return new ValidationFailed([{ field: error.field ?? "amount", message: error.message }]);
+  }
+}
+
+/** Runs domain code; a broken rule comes out as the use-case error a caller can act on, anything else as it is. */
+export function guardDomain<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    throw error instanceof DomainError ? fromDomainError(error) : error;
   }
 }
