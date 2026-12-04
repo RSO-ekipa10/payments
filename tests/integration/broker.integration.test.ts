@@ -1,0 +1,223 @@
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
+import type { NatsConnection } from "@nats-io/transport-node";
+import { PostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type pg from "pg";
+import { GenericContainer, Wait } from "testcontainers";
+import type { StartedTestContainer } from "testcontainers";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js";
+import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
+import { NatsEventConsumer } from "../../src/adapters/nats/nats-event-consumer.js";
+import { NatsEventPublisher } from "../../src/adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
+import { runMigrations } from "../../src/adapters/postgres/migrate.js";
+import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { randomIds } from "../../src/adapters/system.js";
+import { CONSUMED_EVENTS } from "../../src/domain/events.js";
+import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "../../src/usecases/consumers.js";
+import { createDeposit } from "../../src/usecases/deposits.js";
+import { handleProviderEvent } from "../../src/usecases/provider-events.js";
+import { sendPayouts } from "../../src/usecases/jobs.js";
+import type { PaymentsDeps } from "../../src/usecases/ports.js";
+import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
+import { eventually } from "../support/eventually.js";
+import { CHECKOUT, RecordingLogger, TestClock, TestSettings, tenantCaller } from "../support/harness.js";
+
+// Needs a Docker daemon: "npm run test:integration", not part of "npm test".
+
+const tenant = (n: number) => `018f3c1e-7a00-7000-8000-${String(n).padStart(12, "0")}`;
+let database: StartedPostgreSqlContainer;
+let broker: StartedTestContainer;
+let pool: pg.Pool;
+let store: PostgresStore;
+let natsUrl: string;
+let nats: NatsConnection;
+const logger = new RecordingLogger();
+
+beforeAll(async () => {
+  [database, broker] = await Promise.all([
+    new PostgreSqlContainer("postgres:18").withDatabase("payments").start(),
+    new GenericContainer("nats:2.15.2-alpine").withCommand(["--jetstream"]).withExposedPorts(4222).withWaitStrategy(Wait.forLogMessage(/Server is ready/)).start(),
+  ]);
+  pool = createPool(database.getConnectionUri(), 8);
+  await runMigrations(pool, logger);
+  store = new PostgresStore(pool, logger);
+  natsUrl = `nats://${broker.getHost()}:${broker.getMappedPort(4222)}`;
+  nats = await connect({ servers: natsUrl });
+});
+
+afterAll(async () => {
+  await nats?.close();
+  await pool?.end();
+  await Promise.all([database?.stop(), broker?.stop()]);
+});
+
+function depsOver(overrides: Partial<PaymentsDeps> = {}): PaymentsDeps & { provider: FakePaymentProvider; settings: TestSettings } {
+  const deps = { store, clock: new TestClock(), ids: randomIds, logger, provider: new FakePaymentProvider(), trading: new FakeTrading(), settings: new TestSettings(), checkout: CHECKOUT };
+  return { ...deps, ...overrides } as PaymentsDeps & { provider: FakePaymentProvider; settings: TestSettings };
+}
+
+/** Another service's event on the broker, as CloudEvents JSON. */
+async function publishEvent(subject: string, event: { id: string; type: string; tenantId: string; data: object }): Promise<void> {
+  const body = {
+    specversion: "1.0",
+    id: event.id,
+    type: event.type,
+    source: "/chance/test",
+    subject: "test",
+    time: new Date().toISOString(),
+    tenantid: event.tenantId,
+    correlationid: "corr-broker",
+    data: event.data,
+  };
+  await jetstream(nats).publish(subject, JSON.stringify(body));
+}
+
+async function ensureStream(name: string, prefix: string): Promise<void> {
+  const manager = await jetstreamManager(nats);
+  await manager.streams.add({ name, subjects: [`${prefix}.>`] }).catch(() => manager.streams.update(name, { subjects: [`${prefix}.>`] }));
+}
+
+const withdrawalStatus = async (tenantId: string, id: string) => (await store.tenantTransaction(tenantId, (repos) => repos.withdrawals.get(id)))?.status;
+
+describe("the consumers over NATS and PostgreSQL", () => {
+  it("make a tenant's schema once for TenantCreated, however often it arrives", async () => {
+    await ensureStream("TENANTS", "chance.tenants");
+    const deps = depsOver();
+    const consumer = new NatsEventConsumer(natsUrl, logger, [
+      { stream: "TENANTS", durable: TENANT_CREATED_CONSUMER, filterSubject: `${CONSUMED_EVENTS.tenantCreated.subjectPrefix}.>`, handler: tenantCreatedHandler(deps) },
+    ]);
+    consumer.start();
+    const created = { id: "evt-tenant-1", type: CONSUMED_EVENTS.tenantCreated.type, tenantId: tenant(1), data: { tenantId: tenant(1), name: "Acme", slug: "acme" } };
+
+    await publishEvent(`chance.tenants.TenantCreated.${tenant(1)}`, created);
+    await publishEvent(`chance.tenants.TenantCreated.${tenant(1)}`, created);
+    await eventually(() => logger.lines.some((line) => line.message === "A tenant schema is ready"), 15_000);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await consumer.stop();
+
+    await expect(store.repositories.tenants.exists(tenant(1))).resolves.toBe(true);
+    const inbox = await pool.query("SELECT count(*)::int AS n FROM shared.inbox WHERE consumer = $1 AND event_id = $2", [TENANT_CREATED_CONSUMER, "evt-tenant-1"]);
+    expect(inbox.rows[0]).toEqual({ n: 1 });
+  });
+
+  it("start while the TRADING stream is missing, keep trying, and refund a failed withdrawal once the stream and the event exist", async () => {
+    const tenantId = tenant(2);
+    await store.transaction((repos) => repos.tenants.provision(tenantId, new Date()));
+    const deps = depsOver();
+    const { withdrawal } = await requestWithdrawal(deps, tenantCaller("user-1", tenantId), { idempotencyKey: "refund-me", amount: 400 });
+    deps.settings.payoutsFail = true;
+    await sendPayouts(deps, 20);
+    expect(await withdrawalStatus(tenantId, withdrawal.id)).toBe("failed");
+    const consumer = new NatsEventConsumer(
+      natsUrl,
+      logger,
+      [{ stream: "TRADING", durable: WITHDRAWAL_REFUNDED_CONSUMER, filterSubject: `${CONSUMED_EVENTS.withdrawalRefunded.subjectPrefix}.>`, handler: withdrawalRefundedHandler(deps) }],
+      { retryMs: 50, maxRetryMs: 200 },
+    );
+    const before = logger.lines.length;
+
+    consumer.start();
+    await eventually(() => logger.lines.slice(before).some((line) => line.level === "warn"), 10_000);
+    await ensureStream("TRADING", "chance.trading");
+    await publishEvent(`chance.trading.WithdrawalRefunded.${tenantId}`, {
+      id: "evt-refund-1",
+      type: CONSUMED_EVENTS.withdrawalRefunded.type,
+      tenantId,
+      data: { withdrawalId: withdrawal.id, userId: "user-1", amount: 400 },
+    });
+    await waitFor(async () => (await withdrawalStatus(tenantId, withdrawal.id)) === "refunded");
+    await consumer.stop();
+  });
+});
+
+describe("the outbox relay over NATS", () => {
+  it("publishes DepositSucceeded to PAYMENTS under the contract's subject and type, once however often it runs", async () => {
+    const tenantId = tenant(3);
+    await store.transaction((repos) => repos.tenants.provision(tenantId, new Date()));
+    const deps = depsOver();
+    const { deposit } = await createDeposit(deps, tenantCaller("user-1", tenantId), { idempotencyKey: "pay-me", amount: 2500 });
+    deps.provider.pay(deposit.providerSessionId!);
+    await handleProviderEvent(deps, { id: "evt_paid", type: "checkout.session.completed", objectKind: "checkout_session", objectId: deposit.providerSessionId!, correlationId: "corr-paid" });
+    const publisher = new NatsEventPublisher(natsUrl, logger, 86_400_000);
+    const relay = new OutboxRelay({ store, publisher, clock: deps.clock, logger, pollMs: 10 });
+
+    const manager = await jetstreamManager(nats);
+    const messages = async () => (await manager.streams.info("PAYMENTS")).state.messages;
+    await relay.runOnce();
+    const published = await messages();
+    // A relay that dies before it marks its rows publishes them again: the broker drops the repeats by message id.
+    await pool.query("UPDATE shared.outbox SET published_at = NULL");
+    await relay.runOnce();
+    await publisher.close();
+
+    expect(await messages()).toBe(published);
+    const stored = await manager.streams.getMessage("PAYMENTS", { last_by_subj: `chance.payments.DepositSucceeded.${tenantId}` });
+    expect(stored?.json()).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", tenantid: tenantId, data: { depositId: deposit.id, amount: 2500 } });
+  });
+});
+
+describe("concurrent work over PostgreSQL", () => {
+  it("makes one deposit and one session for two requests with the same Idempotency-Key", async () => {
+    const tenantId = tenant(4);
+    await store.transaction((repos) => repos.tenants.provision(tenantId, new Date()));
+    const deps = depsOver();
+
+    const results = await Promise.all([1, 2].map(() => createDeposit(deps, tenantCaller("user-1", tenantId), { idempotencyKey: "twice", amount: 900 })));
+
+    expect(results.map((result) => result.created).sort()).toEqual([false, true]);
+    expect(deps.provider.sessions()).toHaveLength(1);
+  });
+
+  it("holds no connection while the provider is slow: with a pool of two and six deposits waiting, the readiness ping answers", async () => {
+    const tenantId = tenant(5);
+    await store.transaction((repos) => repos.tenants.provision(tenantId, new Date()));
+    const smallPool = createPool(database.getConnectionUri(), 2);
+    const smallStore = new PostgresStore(smallPool, logger);
+    const provider = new FakePaymentProvider();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const create = provider.createCheckoutSession.bind(provider);
+    provider.createCheckoutSession = async (input) => {
+      await gate;
+      return create(input);
+    };
+    const deps = depsOver({ store: smallStore, provider });
+
+    const creating = Array.from({ length: 6 }, (_, n) => createDeposit(deps, tenantCaller("user-1", tenantId), { idempotencyKey: `slow-${n}`, amount: 100 }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const started = Date.now();
+    await smallStore.ping();
+    const pingMs = Date.now() - started;
+    release();
+    await Promise.all(creating);
+    await smallPool.end();
+
+    expect(pingMs).toBeLessThan(500);
+  });
+
+  it("claims each due payout once with two job runners at the same time: one WithdrawalFailed per withdrawal", async () => {
+    const tenantId = tenant(6);
+    await store.transaction((repos) => repos.tenants.provision(tenantId, new Date()));
+    const deps = depsOver();
+    const ids: string[] = [];
+    for (let n = 0; n < 5; n += 1) ids.push((await requestWithdrawal(deps, tenantCaller("user-1", tenantId), { idempotencyKey: `race-${n}`, amount: 10 })).withdrawal.id);
+    deps.settings.payoutsFail = true;
+
+    await Promise.all([sendPayouts(deps, 20), sendPayouts(deps, 20)]);
+
+    const events = await pool.query<{ aggregate_id: string }>("SELECT aggregate_id FROM shared.outbox WHERE type = $1 AND aggregate_id = ANY($2)", ["si.chance.payments.WithdrawalFailed.v1", ids]);
+    expect(events.rows.map((row) => row.aggregate_id).sort()).toEqual([...ids].sort());
+  });
+});
+
+/** Waits until an asynchronous condition holds; fails after `ms`. */
+async function waitFor(condition: () => Promise<boolean>, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error("the condition did not come true in time");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
