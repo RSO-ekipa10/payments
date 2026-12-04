@@ -60,6 +60,8 @@ export function fromDomainError(error: DomainError): UseCaseError {
   switch (error.code) {
     case "invalid_amount":
       return new ValidationFailed([{ field: error.field ?? "amount", message: error.message }]);
+    case "illegal_transition":
+      return new Conflict("illegal_transition", error.message);
   }
 }
 
