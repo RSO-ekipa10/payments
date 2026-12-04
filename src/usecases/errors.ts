@@ -44,8 +44,9 @@ export class Conflict extends UseCaseError {
 export const TENANT_NOT_READY_RETRY_SECONDS = 5;
 
 /**
- * Something the request needs is missing right now (a tenant without its schema yet, a dependency whose circuit is
- * open). The caller asks again after `retryAfterSeconds`; the web layer answers 503 with Retry-After.
+ * Something the request needs is missing right now: a tenant without its schema yet, or a service that is down. The
+ * adapters' own errors (PaymentProviderUnavailable below) say only what failed; a use case decides whether the request
+ * becomes this one. The caller asks again after `retryAfterSeconds`; the web layer answers 503 with Retry-After.
  */
 export class Unavailable extends UseCaseError {
   constructor(
@@ -70,6 +71,35 @@ export class UnprocessableEvent extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "UnprocessableEvent";
+  }
+}
+
+/** The provider cannot be used now: no answer, too slow, 429, 5xx, an answer the contract does not know, an open circuit. */
+export class PaymentProviderUnavailable extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "PaymentProviderUnavailable";
+  }
+}
+
+/** The provider refused the call with a 4xx: the call (or the API key) is wrong, so the same call fails again. */
+export class PaymentProviderRejected extends Error {
+  constructor(
+    readonly status: number,
+    /** The problem's `code`, when the provider sent one. */
+    readonly code: string | null,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
+/** 409 idempotency_key_reused: the key, a deposit or withdrawal id, came before with another body. */
+export class PaymentProviderKeyReused extends PaymentProviderRejected {
+  constructor(message: string, options?: ErrorOptions) {
+    super(409, "idempotency_key_reused", message, options);
   }
 }
 

@@ -151,6 +151,65 @@ export interface EventPublisher {
  */
 export type ConsumedEventHandler = (event: ReceivedEvent) => Promise<void>;
 
+// The payment provider (its contract: payment-provider/contracts/README.md). It keeps everything in memory, so a session
+// or payout it once made can be unknown later; the getters answer null then.
+
+export type CheckoutSessionStatus = "open" | "completed" | "declined" | "expired";
+export type PayoutStatus = "pending" | "paid" | "failed";
+
+export interface ProviderCheckoutSession {
+  id: string;
+  /** The buyer's payment page. */
+  url: string;
+  status: CheckoutSessionStatus;
+  amount: number;
+  /** When the provider lets an open session run out; null when it did not say or said nonsense. */
+  expiresAt: Date | null;
+  /** What payments sent along, back unchanged. */
+  metadata: Readonly<Record<string, string>>;
+}
+
+export interface ProviderPayout {
+  id: string;
+  status: PayoutStatus;
+  amount: number;
+  destination: string;
+  metadata: Readonly<Record<string, string>>;
+  /** Set only for a failed payout, e.g. "declined" from the provider's test mode. */
+  failureReason: string | null;
+}
+
+export interface CreateCheckoutSessionInput {
+  /** The Idempotency-Key as well: a repeat after a lost answer gets the same session. */
+  depositId: string;
+  tenantId: string;
+  amount: number;
+  /** From the configuration only: the provider redirects the buyer there, so a URL from a request would be an open redirect. */
+  successUrl: string;
+  cancelUrl: string;
+}
+
+export interface CreatePayoutInput {
+  /** The Idempotency-Key as well: a repeat can never pay twice. */
+  withdrawalId: string;
+  tenantId: string;
+  /** The payout's destination: the user id stands in for bank details. */
+  userId: string;
+  amount: number;
+}
+
+/**
+ * Throws PaymentProviderUnavailable for anything that may pass later, PaymentProviderRejected for a 4xx (repeating
+ * the call does not help), and its subclass PaymentProviderKeyReused when the Idempotency-Key came with another body.
+ */
+export interface PaymentProvider {
+  createCheckoutSession(input: CreateCheckoutSessionInput): Promise<ProviderCheckoutSession>;
+  getCheckoutSession(id: string): Promise<ProviderCheckoutSession | null>;
+  createPayout(input: CreatePayoutInput): Promise<ProviderPayout>;
+  /** Null for a payout the provider no longer knows: it is lost and counts as failed. */
+  getPayout(id: string): Promise<ProviderPayout | null>;
+}
+
 /** Settings that change while the service runs (ADR-037), read anew each time they are needed. */
 export interface RuntimeSettings {
   /** Payments declines new payouts itself, to show the refund path of the saga. */
