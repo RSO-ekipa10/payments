@@ -1,5 +1,5 @@
-import { isUuid } from "../domain/consumed-events.js";
 import type { Deposit } from "../domain/deposit.js";
+import { isUuid } from "../domain/ids.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
 import { ValidationFailed } from "../usecases/errors.js";
 

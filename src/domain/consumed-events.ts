@@ -1,11 +1,11 @@
 import { isValidAmount } from "./amount.js";
+import { isUuid } from "./ids.js";
 import type { TenantCreatedData, WithdrawalRefundedData } from "./events.js";
 import { isStorableText } from "./text.js";
 
 // Events of other services. What arrives is untrusted until a parser here accepted it: each returns null for anything
 // the contract does not allow, and the consumer drops that event instead of retrying it forever.
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ID_MAX_LENGTH = 255;
 
 /** A CloudEvents 1.0 envelope of another publisher, as payments uses it. */
@@ -23,8 +23,6 @@ export interface ReceivedEvent<TData = unknown> {
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-export const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
 
 /** Text of 1 to 255 characters that PostgreSQL stores as it is: event ids, user ids. */
 const isId = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= ID_MAX_LENGTH && isStorableText(value);

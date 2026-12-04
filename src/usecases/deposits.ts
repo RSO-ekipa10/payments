@@ -1,7 +1,7 @@
 import { parseAmount } from "../domain/amount.js";
-import { isUuid } from "../domain/consumed-events.js";
 import { attachCheckoutSession, deferDepositCheck, newDeposit } from "../domain/deposit.js";
 import type { Deposit } from "../domain/deposit.js";
+import { isUuid } from "../domain/ids.js";
 import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
 import type { PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, checkIdempotencyKey, providerUnavailable, requestHash } from "./support.js";

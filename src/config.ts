@@ -3,6 +3,8 @@
 // The runtime keys (ADR-037: log level, force-payout-failure) are read here as their startup values, defaults then
 // environment; the watcher of RUNTIME_CONFIG_DIR/runtime.json changes them while the service runs.
 
+import { isUuid } from "./domain/ids.js";
+
 /** The file in RUNTIME_CONFIG_DIR that holds the runtime keys. */
 export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
 
@@ -85,7 +87,6 @@ export interface Config {
 /** Longest drain delay: with the 10 seconds a shutdown may take after it, it ends inside the chart's 30 seconds. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -202,7 +203,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .map((id) => id.trim())
     .filter((id) => id !== "");
   if (localTenantIds.length > 0 && !isLocal) problems.push("LOCAL_TENANT_IDS may only be set with APP_ENV=local");
-  if (localTenantIds.some((id) => !UUID.test(id))) problems.push("LOCAL_TENANT_IDS must be a comma-separated list of tenant ids (UUIDs)");
+  if (localTenantIds.some((id) => !isUuid(id))) problems.push("LOCAL_TENANT_IDS must be a comma-separated list of tenant ids (UUIDs)");
 
   const port = integer("PORT", 8080, 1, 65535);
 

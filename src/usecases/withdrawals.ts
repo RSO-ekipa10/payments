@@ -1,5 +1,5 @@
 import { parseAmount } from "../domain/amount.js";
-import { isUuid } from "../domain/consumed-events.js";
+import { isUuid } from "../domain/ids.js";
 import { markDebited, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../domain/withdrawal.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
 import { Conflict, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";

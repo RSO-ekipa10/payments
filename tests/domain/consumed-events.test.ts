@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUuid, parseReceivedEvent, parseTenantCreated, parseWithdrawalRefunded } from "../../src/domain/consumed-events.js";
+import { parseReceivedEvent, parseTenantCreated, parseWithdrawalRefunded } from "../../src/domain/consumed-events.js";
 import type { ReceivedEvent } from "../../src/domain/consumed-events.js";
 import { eventErrors } from "../support/contracts.js";
 
@@ -103,11 +103,5 @@ describe("WithdrawalRefunded", () => {
     ["an amount as text", { ...data, amount: "900" }],
   ])("is refused for %s", (_case, value) => {
     expect(parseWithdrawalRefunded(received(value))).toBeNull();
-  });
-});
-
-describe("isUuid", () => {
-  it("takes a UUID in either case and nothing else", () => {
-    expect([TENANT, TENANT.toUpperCase(), "acme", 7, `${TENANT}0`].map(isUuid)).toEqual([true, true, false, false, false]);
   });
 });

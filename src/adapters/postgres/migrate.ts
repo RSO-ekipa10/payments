@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import type pg from "pg";
+import { isUuid } from "../../domain/ids.js";
 import type { Logger } from "../../usecases/ports.js";
 
 // Whoever migrates takes this advisory lock, so a start and a new tenant never migrate at the same time. Advisory keys
 // share one space per database; this service numbers its keys from 726001.
 const MIGRATION_LOCK_KEY = 726_001;
 const MIGRATION_FILE = /^(\d{3,})_[a-z0-9_]+\.sql$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface MigrationDirectories {
   /** SQL of the shared schema, which names its tables "shared.". */
@@ -40,7 +40,7 @@ export interface MigrationFile {
 
 /** "tenant_" and the id's 32 hex digits: the one place that turns a tenant id into a schema name. */
 export function tenantSchemaName(tenantId: string): string {
-  if (!UUID.test(tenantId)) throw new Error("A tenant id must be a UUID");
+  if (!isUuid(tenantId)) throw new Error("A tenant id must be a UUID");
   return `tenant_${tenantId.toLowerCase().replaceAll("-", "")}`;
 }
 

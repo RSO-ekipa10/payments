@@ -1,6 +1,7 @@
 import { errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { isUuid } from "../domain/ids.js";
 import { HttpError } from "./problems.js";
 
 export interface AuthOptions {
@@ -196,8 +197,6 @@ export function requireAuth(request: FastifyRequest): AuthContext {
 /** The roles that may deposit and withdraw. */
 export const MONEY_ROLES: ReadonlySet<string> = new Set(["trader", "tenant-admin"]);
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export interface TenantUser {
   /** The token's tenant (a UUID), lower case. */
   tenantId: string;
@@ -212,7 +211,7 @@ export interface TenantUser {
 export function tenantUserOf(auth: AuthContext | null): TenantUser {
   if (auth === null) throw unauthorized("A bearer token is required", "Bearer");
   if (!auth.roles.some((role) => MONEY_ROLES.has(role))) throw new HttpError(403, "forbidden", "The trader or tenant-admin role is required");
-  if (auth.tenantId === null || !UUID_PATTERN.test(auth.tenantId)) throw new HttpError(403, "no_tenant", "The token does not belong to a tenant");
+  if (auth.tenantId === null || !isUuid(auth.tenantId)) throw new HttpError(403, "no_tenant", "The token does not belong to a tenant");
   return { tenantId: auth.tenantId.toLowerCase(), userId: auth.userId };
 }
 
