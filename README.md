@@ -42,7 +42,8 @@ npm ci
 npm run lint
 npm run typecheck
 npm test                      # unit and web tests; npm test -- --coverage for the 80 % gate
-npm run build && APP_ENV=local npm start
+npm run test:integration      # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, tenant schemas
+npm run build && APP_ENV=local npm start   # without DATABASE_URL everything stays in memory
 docker build -t payments .
 helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/values-prod.yaml | kubeconform -strict
 ```

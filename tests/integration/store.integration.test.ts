@@ -1,0 +1,193 @@
+import { PostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
+import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { attachCheckoutSession, newDeposit, succeedDeposit } from "../../src/domain/deposit.js";
+import type { Deposit } from "../../src/domain/deposit.js";
+import { attachPayout, failWithdrawal, markDebited, markPayoutRequested, markRefunded, newWithdrawal, recordDebitAttempt } from "../../src/domain/withdrawal.js";
+import { TenantNotReady } from "../../src/usecases/errors.js";
+import { RecordingLogger, TENANT_A, TENANT_B } from "../support/harness.js";
+
+// Needs a Docker daemon: "npm run test:integration", not part of "npm test".
+
+let container: StartedPostgreSqlContainer;
+let pool: pg.Pool;
+let store: PostgresStore;
+const logger = new RecordingLogger();
+const NOW = new Date("2026-11-01T10:00:00.000Z");
+const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
+const id = (n: number) => `018f3c1e-7a00-7000-8000-${String(n).padStart(12, "0")}`;
+
+beforeAll(async () => {
+  container = await new PostgreSqlContainer("postgres:18").withDatabase("payments").start();
+  pool = createPool(container.getConnectionUri(), 8);
+  await runMigrations(pool, logger);
+  store = new PostgresStore(pool, logger);
+  for (const tenant of [TENANT_A, TENANT_B]) await store.transaction((r) => r.tenants.provision(tenant, NOW));
+});
+
+afterAll(async () => {
+  await pool?.end();
+  await container?.stop();
+});
+
+const deposit = (n: number, fields: { tenantId?: string; userId?: string; key?: string; now?: Date } = {}): Deposit =>
+  newDeposit({ id: id(n), tenantId: fields.tenantId ?? TENANT_A, userId: fields.userId ?? "user-1", amount: 500, idempotencyKey: fields.key ?? `key-${n}`, requestHash: "hash", now: fields.now ?? NOW });
+
+describe("tenant schemas", () => {
+  it("are listed once provisioned; an unknown tenant is not ready and a malformed id is refused", async () => {
+    await expect(store.repositories.tenants.list()).resolves.toEqual([TENANT_A, TENANT_B]);
+    await expect(store.tenantTransaction("018f3c1e-7a00-7000-8000-0000000000cc", () => Promise.resolve())).rejects.toBeInstanceOf(TenantNotReady);
+    await expect(store.tenantTransaction(`${TENANT_A}'; --`, () => Promise.resolve())).rejects.toThrow("UUID");
+  });
+
+  it("set the search path for the transaction only: the pooled connections stay clean", async () => {
+    await store.tenantTransaction(TENANT_A, (r) => r.deposits.findByIdempotencyKey("nobody", "none"));
+    const paths = await Promise.all(Array.from({ length: 8 }, () => pool.query<{ search_path: string }>("SHOW search_path")));
+    expect(new Set(paths.map((result) => result.rows[0]?.search_path))).toEqual(new Set(['"$user", public']));
+  });
+
+  it("are provisioned harmlessly twice, and a failing transaction leaves no schema, no registry row and no inbox record", async () => {
+    await store.transaction((r) => r.tenants.provision(TENANT_A, NOW));
+    const fresh = "018f3c1e-7a00-7000-8000-0000000000dd";
+    await expect(
+      store.transaction(async (r) => {
+        await r.inbox.markProcessed("tenant-created", { id: "evt-dd", type: "t" }, NOW);
+        await r.tenants.provision(fresh, NOW);
+        throw new Error("the commit never comes");
+      }),
+    ).rejects.toThrow("the commit never comes");
+
+    await expect(store.repositories.tenants.exists(fresh)).resolves.toBe(false);
+    expect((await pool.query("SELECT 1 FROM information_schema.schemata WHERE schema_name = $1", [tenantSchemaName(fresh)])).rows).toHaveLength(0);
+    expect((await pool.query("SELECT 1 FROM shared.inbox WHERE event_id = 'evt-dd'")).rows).toHaveLength(0);
+  });
+});
+
+describe("inbox and provider events", () => {
+  it("record an id once, and purge what is older than the cutoff", async () => {
+    const { inbox, providerEvents } = store.repositories;
+    await expect(inbox.markProcessed("c", { id: "e-1", type: "t" }, NOW)).resolves.toBe(true);
+    await expect(inbox.markProcessed("c", { id: "e-1", type: "t" }, NOW)).resolves.toBe(false);
+    await expect(providerEvents.markReceived({ id: "evt_1", type: "payout.paid", objectId: "po_1" }, NOW)).resolves.toBe(true);
+    await expect(providerEvents.markReceived({ id: "evt_1", type: "payout.paid", objectId: "po_1" }, NOW)).resolves.toBe(false);
+
+    await expect(inbox.purgeProcessed(minutes(1))).resolves.toBeGreaterThanOrEqual(1);
+    await expect(providerEvents.purgeReceived(minutes(1))).resolves.toBe(1);
+  });
+
+  it("are written in the transaction of the change: a rollback forgets both", async () => {
+    await expect(
+      store.tenantTransaction(TENANT_A, async (r) => {
+        await r.providerEvents.markReceived({ id: "evt_rolled_back", type: "checkout_session.completed", objectId: "cs_x" }, NOW);
+        await r.deposits.insert(deposit(50));
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+
+    await expect(store.repositories.providerEvents.markReceived({ id: "evt_rolled_back", type: "t", objectId: "cs_x" }, NOW)).resolves.toBe(true);
+    await expect(store.tenantTransaction(TENANT_A, (r) => r.deposits.get(id(50)))).resolves.toBeNull();
+  });
+});
+
+describe("deposits", () => {
+  it("come back with every field and the tenant, and the same key is answered false", async () => {
+    const created = deposit(1);
+    await store.tenantTransaction(TENANT_A, async (r) => {
+      expect(await r.deposits.insert(created)).toBe(true);
+      expect(await r.deposits.insert(deposit(2, { key: "key-1" }))).toBe(false);
+    });
+
+    await expect(store.tenantTransaction(TENANT_A, (r) => r.deposits.get(id(1)))).resolves.toEqual(created);
+    await expect(store.tenantTransaction(TENANT_A, (r) => r.deposits.findByIdempotencyKey("user-1", "key-1"))).resolves.toEqual(created);
+    await expect(store.tenantTransaction(TENANT_A, (r) => r.deposits.get("not-a-uuid"))).resolves.toBeNull();
+  });
+
+  it("save a checkout session and a success within the table's constraints; a row that is gone fails", async () => {
+    await store.tenantTransaction(TENANT_A, async (r) => {
+      await r.deposits.insert(deposit(3));
+      const withSession = attachCheckoutSession(deposit(3), { id: "cs_3", url: "https://provider.example/checkout/cs_3" }, minutes(1));
+      await r.deposits.save(succeedDeposit(withSession, minutes(2)));
+      await expect(r.deposits.save(deposit(99))).rejects.toThrow("has no row");
+    });
+
+    await expect(store.tenantTransaction(TENANT_A, (r) => r.deposits.get(id(3)))).resolves.toMatchObject({ status: "succeeded", providerSessionId: "cs_3", completedAt: minutes(2) });
+  });
+
+  it("keep tenants apart: the same id and key exist once in each tenant's schema", async () => {
+    await store.tenantTransaction(TENANT_B, async (r) => {
+      expect(await r.deposits.get(id(1))).toBeNull();
+      expect(await r.deposits.insert(deposit(1, { tenantId: TENANT_B }))).toBe(true);
+    });
+    await expect(store.tenantTransaction(TENANT_B, (r) => r.deposits.get(id(1)))).resolves.toMatchObject({ tenantId: TENANT_B });
+  });
+
+  it("are claimed when due, oldest first, and a second transaction skips what the first holds", async () => {
+    await store.tenantTransaction(TENANT_A, async (r) => {
+      await r.deposits.insert(deposit(11, { key: "k11", now: minutes(10) }));
+      await r.deposits.insert(deposit(12, { key: "k12" }));
+    });
+    const due = minutes(45);
+
+    let first: string[] = [];
+    let second: string[] = [];
+    await store.tenantTransaction(TENANT_A, async (r) => {
+      first = (await r.deposits.claimDue(due, 1)).map((row) => row.id);
+      second = await store.tenantTransaction(TENANT_A, async (other) => (await other.deposits.claimDue(due, 10)).map((row) => row.id));
+    });
+
+    expect(first).toEqual([id(1)]);
+    expect(second).not.toContain(id(1));
+    expect(second).toEqual(expect.arrayContaining([id(12), id(11)]));
+  });
+});
+
+describe("withdrawals", () => {
+  it("follow the saga through the table's constraints and come back as they were saved", async () => {
+    const requested = newWithdrawal({ id: id(21), tenantId: TENANT_A, userId: "user-1", amount: 300, idempotencyKey: "w-21", requestHash: "h", now: NOW });
+    const steps = [
+      recordDebitAttempt(requested, { at: minutes(1), error: "trading timed out" }, NOW),
+      markDebited(requested, minutes(2)),
+    ];
+    const debited = steps[1] ?? requested;
+    const requestedPayout = markPayoutRequested(debited, minutes(5), minutes(3));
+    const failed = failWithdrawal(attachPayout(requestedPayout, "po_21", minutes(4)), "declined", minutes(6));
+    const refunded = markRefunded(failed, minutes(7));
+
+    await store.tenantTransaction(TENANT_A, (r) => r.withdrawals.insert(requested));
+    for (const state of [...steps, requestedPayout, failed, refunded]) {
+      await store.tenantTransaction(TENANT_A, (r) => r.withdrawals.save(state));
+      await expect(store.tenantTransaction(TENANT_A, (r) => r.withdrawals.get(id(21)))).resolves.toEqual(state);
+    }
+  });
+
+  it("are claimed for the debit and for the payout separately", async () => {
+    await store.tenantTransaction(TENANT_A, async (r) => {
+      await r.withdrawals.insert(newWithdrawal({ id: id(31), tenantId: TENANT_A, userId: "u", amount: 10, idempotencyKey: "w-31", requestHash: "h", now: NOW }));
+      await r.withdrawals.insert(markDebited(newWithdrawal({ id: id(32), tenantId: TENANT_A, userId: "u", amount: 10, idempotencyKey: "w-32", requestHash: "h", now: NOW }), NOW));
+    });
+
+    await store.tenantTransaction(TENANT_A, async (r) => {
+      expect((await r.withdrawals.claimDebitDue(minutes(1), 10)).map((row) => row.id)).toContain(id(31));
+      expect((await r.withdrawals.claimPayoutDue(minutes(1), 10)).map((row) => row.id)).toEqual([id(32)]);
+    });
+  });
+
+  it("never let two tenants' transactions at once see each other's rows through a pooled connection", async () => {
+    const insert = (tenant: string, n: number) =>
+      store.tenantTransaction(tenant, (r) =>
+        r.withdrawals.insert(newWithdrawal({ id: id(n), tenantId: tenant, userId: `owner-${tenant}`, amount: 10, idempotencyKey: `c-${n}`, requestHash: "h", now: NOW })),
+      );
+    await Promise.all(Array.from({ length: 20 }, (_, n) => insert(n % 2 === 0 ? TENANT_A : TENANT_B, 100 + n)));
+
+    for (const tenant of [TENANT_A, TENANT_B]) {
+      const owners = await store.tenantTransaction(tenant, async (r) => {
+        const rows = await Promise.all(Array.from({ length: 20 }, (_, n) => r.withdrawals.get(id(100 + n))));
+        return new Set(rows.filter((row) => row !== null).map((row) => row.userId));
+      });
+      expect(owners).toEqual(new Set([`owner-${tenant}`]));
+    }
+  });
+});

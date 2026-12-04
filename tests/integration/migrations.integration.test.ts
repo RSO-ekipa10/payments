@@ -1,0 +1,237 @@
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { PostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MIGRATIONS_DIRS, migrateTenantSchema, provisionTenantSchema, runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
+import { createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { RecordingLogger } from "../support/harness.js";
+
+// Needs a Docker daemon: "npm run test:integration", not part of "npm test".
+
+let container: StartedPostgreSqlContainer;
+let pool: pg.Pool;
+let tenantDir: string;
+const logger = new RecordingLogger();
+const NOW = new Date("2026-11-01T10:00:00.000Z");
+const tenant = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
+
+beforeAll(async () => {
+  container = await new PostgreSqlContainer("postgres:18").withDatabase("payments").start();
+  pool = createPool(container.getConnectionUri(), 8);
+  await runMigrations(pool, logger);
+  // A tenant folder of its own, so a test can add a second file without touching the service's.
+  tenantDir = await mkdtemp(join(tmpdir(), "payments-tenant-sql-"));
+  await copyFile(fileURLToPath(new URL("001_init.sql", MIGRATIONS_DIRS.tenant)), join(tenantDir, "001_init.sql"));
+});
+
+afterAll(async () => {
+  await pool?.end();
+  await container?.stop();
+  if (tenantDir) await rm(tenantDir, { recursive: true, force: true });
+});
+
+const count = async (sql: string, values: unknown[] = []) => (await pool.query(sql, values)).rows.length;
+const schemaExists = (name: string) => count("SELECT 1 FROM information_schema.schemata WHERE schema_name = $1", [name]).then((n) => n === 1);
+const tables = async (schema: string) =>
+  (await pool.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name", [schema])).rows.map((row) => row.table_name);
+
+/** Statements with one tenant's schema on the search path, as the tenant files and the store see it. */
+async function inTenant<T>(tenantId: string, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`SET LOCAL search_path TO "${tenantSchemaName(tenantId)}"`);
+    return await work(client);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+}
+
+/** Whether an INSERT of a deposit row with these columns changed would pass the table's constraints. */
+async function depositAccepted(client: pg.PoolClient, change: Record<string, unknown>): Promise<boolean> {
+  const row: Record<string, unknown> = {
+    id: crypto.randomUUID(),
+    user_id: "user-1",
+    amount: 500,
+    status: "pending",
+    idempotency_key: `key-${crypto.randomUUID()}`,
+    request_hash: "h",
+    expires_at: NOW,
+    next_check_at: NOW,
+    created_at: NOW,
+    updated_at: NOW,
+    ...change,
+  };
+  const columns = Object.keys(row);
+  await client.query("SAVEPOINT attempt");
+  try {
+    await client.query(`INSERT INTO deposits (${columns.join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(row));
+    await client.query("RELEASE SAVEPOINT attempt");
+    return true;
+  } catch {
+    await client.query("ROLLBACK TO SAVEPOINT attempt");
+    return false;
+  }
+}
+
+async function withdrawalAccepted(client: pg.PoolClient, change: Record<string, unknown>): Promise<boolean> {
+  const row: Record<string, unknown> = {
+    id: crypto.randomUUID(),
+    user_id: "user-1",
+    amount: 500,
+    status: "requested",
+    idempotency_key: `key-${crypto.randomUUID()}`,
+    request_hash: "h",
+    next_debit_at: NOW,
+    created_at: NOW,
+    updated_at: NOW,
+    ...change,
+  };
+  const columns = Object.keys(row);
+  await client.query("SAVEPOINT attempt");
+  try {
+    await client.query(`INSERT INTO withdrawals (${columns.join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(row));
+    await client.query("RELEASE SAVEPOINT attempt");
+    return true;
+  } catch {
+    await client.query("ROLLBACK TO SAVEPOINT attempt");
+    return false;
+  }
+}
+
+describe("the shared migrations", () => {
+  it("make the shared tables and apply nothing on a second run", async () => {
+    expect(await tables("shared")).toEqual(["inbox", "outbox", "provider_events", "schema_migrations", "tenant_registry"]);
+    await expect(runMigrations(pool, logger)).resolves.toEqual({ shared: [], tenants: {} });
+  });
+
+  it("guard the registry: the schema name must be the one of the id", async () => {
+    const id = tenant(90);
+    const insert = (schema: string) => pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [id, schema, NOW]);
+    await expect(insert("tenant_other")).rejects.toThrow();
+    await expect(insert(tenantSchemaName(tenant(91)))).rejects.toThrow("tenant_registry_schema_matches_id");
+  });
+});
+
+describe("tenant schemas", () => {
+  it("are made, migrated and registered by provisionTenantSchema, and a repeat changes nothing", async () => {
+    const id = tenant(1);
+    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql"]);
+    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual([]);
+
+    expect(await tables(tenantSchemaName(id))).toEqual(["deposits", "schema_migrations", "withdrawals"]);
+    expect(await count("SELECT 1 FROM shared.tenant_registry WHERE tenant_id = $1", [id])).toBe(1);
+  });
+
+  it("leave nothing behind when the transaction rolls back, and do not change the caller's search path", async () => {
+    const id = tenant(2);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const before = (await client.query<{ path: string }>("SHOW search_path")).rows[0]?.path;
+      await provisionTenantSchema(client, id, NOW, logger);
+      expect((await client.query<{ path: string }>("SHOW search_path")).rows[0]?.path).toBe(before);
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+
+    expect(await schemaExists(tenantSchemaName(id))).toBe(false);
+    expect(await count("SELECT 1 FROM shared.tenant_registry WHERE tenant_id = $1", [id])).toBe(0);
+  });
+
+  it("get a new tenant file at the next start, every registered schema alike", async () => {
+    await migrateTenantSchema(pool, tenant(3), NOW, logger, { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
+    await writeFile(join(tenantDir, "002_note.sql"), "CREATE TABLE notes (id int);");
+    try {
+      const report = await runMigrations(pool, logger, { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
+      for (const id of [tenant(1), tenant(3)]) {
+        expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_note.sql"]);
+        expect(await tables(tenantSchemaName(id))).toContain("notes");
+      }
+    } finally {
+      await rm(join(tenantDir, "002_note.sql"));
+    }
+  });
+
+  it("stop the start when an applied file was changed afterwards", async () => {
+    await writeFile(join(tenantDir, "002_note.sql"), "CREATE TABLE notes (id bigint);");
+    try {
+      await expect(runMigrations(pool, logger, { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) })).rejects.toThrow("002_note.sql");
+    } finally {
+      await rm(join(tenantDir, "002_note.sql"));
+    }
+  });
+
+  it("are migrated once when two instances start at the same time", async () => {
+    const id = tenant(4);
+    await Promise.all([migrateTenantSchema(pool, id, NOW, logger), migrateTenantSchema(pool, id, NOW, logger)]);
+    await Promise.all([runMigrations(pool, logger), runMigrations(pool, logger)]);
+
+    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(1);
+  });
+});
+
+describe("the tenant tables' constraints", () => {
+  it("take amounts from 1 to 1 000 000 only", async () => {
+    await inTenant(tenant(1), async (client) => {
+      for (const amount of [1, 1_000_000]) expect(await depositAccepted(client, { amount }), String(amount)).toBe(true);
+      for (const amount of [0, -5, 1_000_001]) expect(await depositAccepted(client, { amount }), String(amount)).toBe(false);
+    });
+  });
+
+  it("keep one row per user and Idempotency-Key, and refuse a key of the wrong form", async () => {
+    await inTenant(tenant(1), async (client) => {
+      expect(await depositAccepted(client, { idempotency_key: "same" })).toBe(true);
+      expect(await depositAccepted(client, { idempotency_key: "same" })).toBe(false);
+      expect(await depositAccepted(client, { idempotency_key: "same", user_id: "user-2" })).toBe(true);
+      expect(await depositAccepted(client, { idempotency_key: "has space" })).toBe(false);
+    });
+  });
+
+  it("tie a deposit's reason, end time, job time and session to its status", async () => {
+    await inTenant(tenant(1), async (client) => {
+      const failed = { status: "failed", completed_at: NOW, next_check_at: null };
+      expect(await depositAccepted(client, { ...failed, failure_reason: "expired" })).toBe(true);
+      expect(await depositAccepted(client, failed)).toBe(false);
+      expect(await depositAccepted(client, { next_check_at: null })).toBe(false);
+      expect(await depositAccepted(client, { provider_session_id: "cs_1" })).toBe(false);
+      expect(await depositAccepted(client, { status: "done" })).toBe(false);
+    });
+  });
+
+  it("allow exactly the states, reasons and job times of the withdrawal saga", async () => {
+    await inTenant(tenant(1), async (client) => {
+      const debited = { status: "debited", next_debit_at: null, next_payout_at: NOW };
+      expect(await withdrawalAccepted(client, {})).toBe(true);
+      expect(await withdrawalAccepted(client, debited)).toBe(true);
+      expect(await withdrawalAccepted(client, { ...debited, provider_payout_id: "po_1", payout_requested_at: NOW })).toBe(true);
+      expect(await withdrawalAccepted(client, { status: "rejected", reason: "insufficient_credits", next_debit_at: null, completed_at: NOW })).toBe(true);
+      expect(await withdrawalAccepted(client, { status: "failed", reason: "forced", next_debit_at: null })).toBe(true);
+      expect(await withdrawalAccepted(client, { status: "refunded", reason: "declined", next_debit_at: null, completed_at: NOW })).toBe(true);
+
+      expect(await withdrawalAccepted(client, { status: "rejected", reason: "forced", next_debit_at: null, completed_at: NOW })).toBe(false);
+      expect(await withdrawalAccepted(client, { status: "failed", reason: "insufficient_credits", next_debit_at: null })).toBe(false);
+      expect(await withdrawalAccepted(client, { status: "failed", reason: "forced", next_debit_at: null, completed_at: NOW })).toBe(false);
+      expect(await withdrawalAccepted(client, { reason: "declined" })).toBe(false);
+      expect(await withdrawalAccepted(client, { next_debit_at: null })).toBe(false);
+      expect(await withdrawalAccepted(client, { provider_payout_id: "po_2" })).toBe(false);
+      expect(await withdrawalAccepted(client, { payout_requested_at: NOW })).toBe(false);
+    });
+  });
+
+  it("keep tenants apart: a row of one tenant is not in another's schema", async () => {
+    await inTenant(tenant(1), async (client) => {
+      expect(await depositAccepted(client, { user_id: "only-in-tenant-1" })).toBe(true);
+      expect((await client.query("SELECT 1 FROM deposits WHERE user_id = 'only-in-tenant-1'")).rows).toHaveLength(1);
+    });
+    await inTenant(tenant(3), async (client) => {
+      expect((await client.query("SELECT 1 FROM deposits WHERE user_id = 'only-in-tenant-1'")).rows).toHaveLength(0);
+    });
+  });
+});
