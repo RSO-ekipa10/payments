@@ -1,26 +1,76 @@
-import { parseTenantCreated } from "../domain/consumed-events.js";
+import { parseTenantCreated, parseWithdrawalRefunded } from "../domain/consumed-events.js";
+import type { ReceivedEvent } from "../domain/consumed-events.js";
 import { CONSUMED_EVENTS } from "../domain/events.js";
-import { UnprocessableEvent } from "./errors.js";
-import type { ConsumedEventHandler, UseCaseDeps } from "./ports.js";
+import { markRefunded } from "../domain/withdrawal.js";
+import { UnprocessableEvent, guardDomain } from "./errors.js";
+import type { ConsumedEventHandler, Repositories, TenantRepositories, UseCaseDeps } from "./ports.js";
 
 // The handlers of the events payments consumes (ADR-053). Each records the event id in the transaction of the change the
 // event causes, so a redelivery changes nothing. A handler throws to get the event again (the database is down) and
 // throws UnprocessableEvent for an event that can never be handled.
 
-/** The inbox's consumer name, and the durable consumer's name on the broker. */
+/** The inbox's consumer names, also the durable consumers' names on the broker. */
 export const TENANT_CREATED_CONSUMER = "payments-tenant-created";
+export const WITHDRAWAL_REFUNDED_CONSUMER = "payments-withdrawal-refunded";
 
-/** TenantCreated: the tenant's schema is made, migrated and registered in the transaction of the inbox record. */
-export function tenantCreatedHandler(deps: UseCaseDeps): ConsumedEventHandler {
+interface Consumption<T, R extends Repositories> {
+  consumer: string;
+  type: string;
+  /** The event's data as the contract allows it; null for anything else. */
+  parse: (event: ReceivedEvent) => T | null;
+  /** What an event that does not parse lacks. */
+  invalid: string;
+  /** The transaction the change and its inbox record share. */
+  transaction: (event: ReceivedEvent, work: (repos: R) => Promise<void>) => Promise<void>;
+  /** The change; it runs only for an event the inbox has not seen. */
+  apply: (repos: R, data: T, event: ReceivedEvent, now: Date) => Promise<void>;
+}
+
+function inboxHandler<T, R extends Repositories>(deps: UseCaseDeps, consumption: Consumption<T, R>): ConsumedEventHandler {
+  const { consumer, type, parse, invalid, transaction, apply } = consumption;
   return async (event) => {
-    if (event.type !== CONSUMED_EVENTS.tenantCreated.type) throw new UnprocessableEvent(`Unexpected event type ${event.type}`);
-    const created = parseTenantCreated(event);
-    if (created === null) throw new UnprocessableEvent("TenantCreated without a valid tenant id");
-    await deps.store.transaction(async (repositories) => {
+    if (event.type !== type) throw new UnprocessableEvent(`Unexpected event type ${event.type}`);
+    const data = parse(event);
+    if (data === null) throw new UnprocessableEvent(invalid);
+    await transaction(event, async (repos) => {
       const now = deps.clock.now();
-      if (!(await repositories.inbox.markProcessed(TENANT_CREATED_CONSUMER, { id: event.id, type: event.type }, now))) return;
-      await repositories.tenants.provision(created.tenantId, now);
-      deps.logger.info({ tenantId: created.tenantId, eventId: event.id }, "A tenant schema is ready");
+      if (await repos.inbox.markProcessed(consumer, { id: event.id, type: event.type }, now)) await apply(repos, data, event, now);
     });
   };
 }
+
+/** TenantCreated: the tenant's schema is made, migrated and registered. */
+export const tenantCreatedHandler = (deps: UseCaseDeps): ConsumedEventHandler =>
+  inboxHandler(deps, {
+    consumer: TENANT_CREATED_CONSUMER,
+    type: CONSUMED_EVENTS.tenantCreated.type,
+    parse: parseTenantCreated,
+    invalid: "TenantCreated without a valid tenant id",
+    transaction: (_event, work: (repos: Repositories) => Promise<void>) => deps.store.transaction(work),
+    apply: async (repos, { tenantId }, event, now) => {
+      await repos.tenants.provision(tenantId, now);
+      deps.logger.info({ tenantId, eventId: event.id }, "A tenant schema is ready");
+    },
+  });
+
+/**
+ * WithdrawalRefunded (a proposal to trading's owner): trading gave a failed withdrawal's credits back, and the saga
+ * ends. An event that fits no failed withdrawal (unknown, another user or amount, another state) is logged and
+ * dropped: waiting cannot make it fit. A tenant without its schema yet gets the event again (TenantNotReady).
+ */
+export const withdrawalRefundedHandler = (deps: UseCaseDeps): ConsumedEventHandler =>
+  inboxHandler(deps, {
+    consumer: WITHDRAWAL_REFUNDED_CONSUMER,
+    type: CONSUMED_EVENTS.withdrawalRefunded.type,
+    parse: parseWithdrawalRefunded,
+    invalid: "WithdrawalRefunded without a valid withdrawal id, user id and amount",
+    transaction: (event, work: (repos: TenantRepositories) => Promise<void>) => deps.store.tenantTransaction(event.tenantId, work),
+    apply: async (repos, refund, event, now) => {
+      const withdrawal = await repos.withdrawals.get(refund.withdrawalId, { forUpdate: true });
+      if (withdrawal?.status !== "failed" || withdrawal.userId !== refund.userId || withdrawal.amount !== refund.amount) {
+        deps.logger.warn({ eventId: event.id, withdrawalId: refund.withdrawalId, status: withdrawal?.status ?? "unknown" }, "A WithdrawalRefunded fits no failed withdrawal: dropped");
+        return;
+      }
+      await repos.withdrawals.save(guardDomain(() => markRefunded(withdrawal, now)));
+    },
+  });

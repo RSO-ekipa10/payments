@@ -22,7 +22,7 @@ import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { createUseCases } from "./usecases/application.js";
-import { TENANT_CREATED_CONSUMER, tenantCreatedHandler } from "./usecases/consumers.js";
+import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "./usecases/consumers.js";
 import type { EventPublisher, Logger, PaymentProvider, PaymentsDeps, Store, Trading } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
@@ -131,7 +131,8 @@ async function main(): Promise<void> {
   // Deposit checks, debit retries and payouts; the ids of consumed events outlive the messages of the streams.
   const jobs = new JobRunner({ deps, pollMs: config.jobPollMs, retentionMs: idRetentionMs(config.streamMaxAgeDays) });
 
-  // Consumed events. Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
+  // Consumed events: TenantCreated gives a tenant its schema, WithdrawalRefunded ends the saga of a failed payout.
+  // Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
   const consumer =
     config.natsUrl === null
       ? null
@@ -141,6 +142,12 @@ async function main(): Promise<void> {
             durable: TENANT_CREATED_CONSUMER,
             filterSubject: `${CONSUMED_EVENTS.tenantCreated.subjectPrefix}.>`,
             handler: tenantCreatedHandler(deps),
+          },
+          {
+            stream: CONSUMED_EVENTS.withdrawalRefunded.stream,
+            durable: WITHDRAWAL_REFUNDED_CONSUMER,
+            filterSubject: `${CONSUMED_EVENTS.withdrawalRefunded.subjectPrefix}.>`,
+            handler: withdrawalRefundedHandler(deps),
           },
         ]);
 
