@@ -77,13 +77,17 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
-# Admits only the API gateway to the HTTP port; needs a network policy engine in the cluster.
+# Admits only the API gateway (and the payment provider, which posts its webhooks to it) to the HTTP port; needs a
+# network policy engine in the cluster.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
     kubernetes.io/metadata.name: gateway
   gatewayPodLabels:
     app.kubernetes.io/name: traefik
+  # The provider runs in the same namespace as payments.
+  providerPodLabels:
+    app.kubernetes.io/name: payment-provider
 
 # Smoke test of every deploy: asks the readiness endpoint through the Service.
 smokeTest:

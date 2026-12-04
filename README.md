@@ -26,6 +26,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 | `GET /v1/deposits/{id}` | The caller's deposit as it is now: `pending`, `succeeded` or `failed` with its reason |
 | `POST /v1/withdrawals` | Requests a withdrawal of `{"amount": ...}`: trading debits the credits, and the answer is `202` with the status link |
 | `GET /v1/withdrawals/{id}` | The caller's withdrawal as it is now, from `requested` to `paid_out`, `rejected`, `failed` or `refunded` |
+| `POST /v1/webhooks/payment-provider` | The provider's events, without a user token: the `Provider-Signature` must hold; the object is then read back from the provider and its state settles the deposit or withdrawal |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
 
 - `POST` needs an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer `200`

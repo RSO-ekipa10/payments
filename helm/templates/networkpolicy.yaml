@@ -1,5 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
-# Only the API gateway may reach the HTTP port (the smoke test Pod of this release is admitted as well).
+# Only the API gateway and the payment provider may reach the HTTP port (the smoke test Pod of this release is
+# admitted as well).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,6 +20,10 @@ spec:
           podSelector:
             matchLabels:
               {{- toYaml .Values.networkPolicy.gatewayPodLabels | nindent 14 }}
+        # Its webhooks have no user token and do not pass the gateway; their signature is checked instead.
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.providerPodLabels | nindent 14 }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ .Release.Name }}
