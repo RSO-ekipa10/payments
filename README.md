@@ -14,6 +14,25 @@ payment provider. An amount is always one integer called `amount`, from 1 to 1 0
 nothing converts between units. Anything else (a string, a fraction, 0, a negative number) is a `400` that names the
 field (`src/domain/amount.ts`).
 
+## API
+
+The contract is [`contracts/openapi.yaml`](contracts/openapi.yaml); the tests check every answer against it. Every
+money route needs a user token with the role `trader` or `tenant-admin` of a tenant, and the tenant and the user come
+from that token only. Another user's or tenant's deposit or withdrawal is a `404`, as if it did not exist.
+
+| Route | What it does |
+|---|---|
+| `POST /v1/deposits` | Starts a deposit of `{"amount": ...}` and answers `201` with the provider's payment page in `checkoutUrl` |
+| `GET /v1/deposits/{id}` | The caller's deposit as it is now: `pending`, `succeeded` or `failed` with its reason |
+| `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
+
+- `POST` needs an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer `200`
+  with what the first call made; the same key with another body is `409`. The deposit is committed before the
+  provider is asked, and the provider gets the deposit id as its own Idempotency-Key, so a retry never makes a second
+  payment. When the provider cannot be reached, the answer is `503` with `Retry-After` and the deposit waits; the
+  same key finishes it. The payment page sends the buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, which
+  are settings, never anything a request names.
+
 ## Events
 
 The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
@@ -40,6 +59,10 @@ then keeps data in memory and logs events.
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service |
 | `NATS_URL` | no | NATS server with JetStream |
+| `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
+| `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |
+| `WEBHOOK_SECRET` | yes | The secret the provider signs its webhooks with |
+| `DEPOSIT_SUCCESS_URL`, `DEPOSIT_CANCEL_URL` | no | Where the payment page sends the buyer back (the web app's pages); a local run defaults to the web app's dev server on port 5173 |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
 | `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037); the chart sets it. Unset, no file is watched |
 | `RUNTIME_CONFIG_POLL_MS` | no | How often the runtime file is read besides the watch (10000; 1000 to 3600000) |
@@ -49,13 +72,14 @@ then keeps data in memory and logs events.
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
 
-In the cluster the Secret `payments-env` holds `DATABASE_URL`; the other settings are in the chart's ConfigMap, and
+In the cluster the Secret `payments-env` holds `DATABASE_URL`, `PROVIDER_API_KEY` and `WEBHOOK_SECRET`; the other settings are in the chart's ConfigMap, and
 the runtime keys (`LOG_LEVEL`, `FORCE_PAYOUT_FAILURE`) in `runtime.json` of a second ConfigMap that is mounted as a
 directory and watched, so they change without a restart. Their order is defaults, then the file, then the environment.
 
-`AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: its value, `https://<public host>/realms/chance`, comes
-from the pipeline's public host. A deploy without it stops at start with "AUTH_ISSUER is required" instead of
-answering every token with 401.
+`AUTH_ISSUER`, `DEPOSIT_SUCCESS_URL` and `DEPOSIT_CANCEL_URL` in `helm/values-prod.yaml` are empty on purpose: their
+values (`https://<public host>/realms/chance`, `https://<public host>/deposits/success` and `.../deposits/cancelled`)
+come from the pipeline's public host. A deploy without them stops at start with "... is required" instead of
+answering every token with 401 or sending buyers back to localhost.
 
 ## Run and test
 

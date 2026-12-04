@@ -73,6 +73,8 @@
         "not": {
           "enum": [
             "DATABASE_URL",
+            "PROVIDER_API_KEY",
+            "WEBHOOK_SECRET",
             "PORT",
             "RUNTIME_CONFIG_DIR",
             "FORCE_PAYOUT_FAILURE"
