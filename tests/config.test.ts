@@ -28,6 +28,7 @@ describe("loadConfig", () => {
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
+      localTenantIds: [],
       natsUrl: production.NATS_URL,
       auth: { audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       shutdownDelayMs: 5000,
@@ -64,6 +65,16 @@ describe("loadConfig", () => {
   it("limits the drain delay to what fits the chart's 30 seconds", () => {
     expect(loadConfig({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) }).shutdownDelayMs).toBe(MAX_SHUTDOWN_DELAY_MS);
     expect(problemsOf({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS + 1) })).toEqual([`SHUTDOWN_DELAY_MS must be an integer from 0 to ${MAX_SHUTDOWN_DELAY_MS}`]);
+  });
+
+  it("names tenants to provision at start in a local run only, and only as UUIDs", () => {
+    const tenant = "018F3C1E-7A00-7000-8000-0000000000AA";
+    expect(loadConfig({ APP_ENV: "local", LOCAL_TENANT_IDS: ` ${tenant} , ,018f3c1e-7a00-7000-8000-0000000000bb` }).localTenantIds).toEqual([
+      tenant.toLowerCase(),
+      "018f3c1e-7a00-7000-8000-0000000000bb",
+    ]);
+    expect(problemsOf({ ...production, LOCAL_TENANT_IDS: tenant })).toEqual(["LOCAL_TENANT_IDS may only be set with APP_ENV=local"]);
+    expect(problemsOf({ APP_ENV: "local", LOCAL_TENANT_IDS: "acme" })).toEqual([expect.stringContaining("LOCAL_TENANT_IDS must be")]);
   });
 
   it("refuses an APP_ENV that is not lowercase words", () => {

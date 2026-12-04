@@ -1,12 +1,16 @@
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
+import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
-import type { Logger, Store } from "./usecases/ports.js";
+import { TENANT_CREATED_CONSUMER, tenantCreatedHandler } from "./usecases/consumers.js";
+import type { Logger, Store, UseCaseDeps } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -55,6 +59,26 @@ async function main(): Promise<void> {
     logger.warn({}, "DATABASE_URL is not set: all data stays in memory (APP_ENV=local)");
     store = new MemoryStore();
   }
+  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
+
+  // Local only: there is no broker to deliver their TenantCreated.
+  for (const tenantId of config.localTenantIds) {
+    await store.transaction((repositories) => repositories.tenants.provision(tenantId, systemClock.now()));
+    logger.info({ tenantId }, "Provisioned a local tenant");
+  }
+
+  // Consumed events. Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
+  const consumer =
+    config.natsUrl === null
+      ? null
+      : new NatsEventConsumer(config.natsUrl, logger, [
+          {
+            stream: CONSUMED_EVENTS.tenantCreated.stream,
+            durable: TENANT_CREATED_CONSUMER,
+            filterSubject: `${CONSUMED_EVENTS.tenantCreated.subjectPrefix}.>`,
+            handler: tenantCreatedHandler(deps),
+          },
+        ]);
 
   // True from the first SIGTERM on; the readiness probe reads it.
   let shuttingDown = false;
@@ -71,6 +95,7 @@ async function main(): Promise<void> {
     health: { ping: () => store.ping(), isDraining: () => shuttingDown },
   });
   await app.listen({ host: "0.0.0.0", port: config.port });
+  consumer?.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
@@ -82,7 +107,9 @@ async function main(): Promise<void> {
         await app.close();
       },
       stopRelay: () => Promise.resolve(),
-      stopJobs: () => Promise.resolve(),
+      stopJobs: async () => {
+        await consumer?.stop();
+      },
       closeEvents: () => Promise.resolve(),
       closeDatabase: async () => {
         await pool?.end();

@@ -65,6 +65,14 @@ export class TenantNotReady extends Unavailable {
   }
 }
 
+/** A consumed event that can never be handled (a wrong type, data the contract does not allow): it is dropped. */
+export class UnprocessableEvent extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "UnprocessableEvent";
+  }
+}
+
 /** What a broken domain rule means for the caller. */
 export function fromDomainError(error: DomainError): UseCaseError {
   switch (error.code) {

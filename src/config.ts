@@ -23,6 +23,8 @@ export interface Config {
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
   auth: AuthConfig;
+  /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
+  localTenantIds: string[];
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
    * and the endpoints stop sending requests; only then does it close the server, the loops and the pools.
@@ -32,6 +34,8 @@ export interface Config {
 
 /** Longest drain delay: with the 10 seconds a shutdown may take after it, it ends inside the chart's 30 seconds. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -102,6 +106,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tenantClaim: text("AUTH_TENANT_CLAIM") ?? "organization",
   };
 
+  // A local run has no broker to deliver TenantCreated, so its tenants can be named up front.
+  const localTenantIds = (text("LOCAL_TENANT_IDS") ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+  if (localTenantIds.length > 0 && !isLocal) problems.push("LOCAL_TENANT_IDS may only be set with APP_ENV=local");
+  if (localTenantIds.some((id) => !UUID.test(id))) problems.push("LOCAL_TENANT_IDS must be a comma-separated list of tenant ids (UUIDs)");
+
   const port = integer("PORT", 8080, 1, 65535);
 
   const config: Config = {
@@ -113,6 +125,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     natsUrl,
     auth,
+    localTenantIds: localTenantIds.map((id) => id.toLowerCase()),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };
