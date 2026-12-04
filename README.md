@@ -29,20 +29,15 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 | `POST /v1/webhooks/payment-provider` | The provider's events, without a user token: the `Provider-Signature` must hold; the object is then read back from the provider and its state settles the deposit or withdrawal |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
 
-- `POST` needs an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer `200`
-  with what the first call made; the same key with another body is `409`. The deposit is committed before the
-  provider is asked, and the provider gets the deposit id as its own Idempotency-Key, so a retry never makes a second
-  payment. When the provider cannot be reached, the answer is `503` with `Retry-After` and the deposit waits; the
-  same key finishes it. The payment page sends the buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, which
-  are settings, never anything a request names.
-- A withdrawal is committed as `requested` before trading is asked to debit it (`POST /v1/internal/debits` of the
-  proposal `contracts/trading-debit.openapi.yaml`, idempotent by withdrawal id, with the service token of the Keycloak
-  client `payments`). Debited: `202`. Too few credits: the withdrawal is `rejected` and the answer `409`
-  `insufficient_credits`. Trading's circuit open before anything was sent: `rejected` as well, `503`
-  `trading_unavailable` with `Retry-After`. Both rejections name the stored withdrawal (`withdrawalId`, `Location`).
-- No final answer from trading (a timeout, a lost answer, `5xx`): the withdrawal stays `requested`, the answer is
-  `202`, and the debit is repeated with the same withdrawal id until trading answers. A repeated request answers `202`
-  while the saga runs and `200` once it has ended.
+- Both `POST`s need an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer
+  with what the first call made, as it is now; the same key with another body is `409` `idempotency_key_reused`.
+- `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
+  reached: the deposit then waits, and the same key finishes it. The payment page sends the buyer back to
+  `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
+- `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
+  answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when trading's circuit
+  was open. A rejection names the stored withdrawal (`withdrawalId`, `Location`). A repeat answers `202` while the
+  saga runs and `200` once it has ended.
 
 ## Flows
 
@@ -94,6 +89,25 @@ Events are written to an outbox in the transaction of the change they report, an
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
 the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
 
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
+| `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak (timeout, retries with backoff and jitter, circuit breaker), the runtime file's watcher, in-memory stores and fakes |
+| `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
+| `src/main.ts` | The composition root |
+| `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
+| `contracts` | OpenAPI, AsyncAPI and the two proposals; contract tests hold the code to them |
+| `helm`, `Dockerfile`, `compose.yaml`, `.github` | Delivery and the local run |
+| `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |
+
+The migrations run at start under an advisory lock: the shared ones once, then the tenant ones in every schema the
+registry lists, so no tenant's schema falls behind. A new tenant's schema is made and migrated in the transaction that
+records its `TenantCreated` in the inbox. One function picks a tenant's schema (`tenant-scope.ts`); until a tenant
+has one, its requests answer `503` with `Retry-After`.
+
 ## Configuration
 
 Environment variables, checked at start (`src/config.ts`): a production run stops with a message that names every
@@ -143,8 +157,23 @@ npm test                      # unit and web tests; npm test -- --coverage for t
 npm run test:integration      # PostgreSQL 18 and NATS in Testcontainers (needs Docker): migrations, stores, consumers, relay, races
 npm run build && APP_ENV=local npm start   # without DATABASE_URL everything stays in memory
 docker build -t payments .
+docker compose up -d --build  # PostgreSQL, NATS, the mock provider (from ../payment-provider) and payments
 helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/values-prod.yaml | kubeconform -strict
 ```
+
+**Run it end to end** (needs `../payment-provider` checked out beside this repository):
+
+```bash
+AUTH_JWKS_URL=http://host.docker.internal:8099/ docker compose up -d --build
+npm run e2e:local
+```
+
+The script stands in for the identity provider (it serves the key set on port 8099 and signs the tokens), for tenants
+(`TenantCreated`), for the buyer (the pay button) and for trading (`WithdrawalRefunded`; the debit is the in-memory
+trading). It walks through a deposit, a withdrawal that is paid out, and a withdrawal that fails because the script
+switches `forcePayoutFailure` on in `local-runtime/runtime.json` with no restart, followed by its refund. It prints
+each step and ends with `END TO END OK`, or exit code 1 at the first step that goes wrong. The flag is switched off
+again at the end.
 
 ## Delivery
 

@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run -c vitest.integration.config.ts",
+    "e2e:local": "node scripts/e2e-local.mjs",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js"
   },
