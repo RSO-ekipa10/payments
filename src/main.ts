@@ -1,16 +1,20 @@
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
+import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
+import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { TENANT_CREATED_CONSUMER, tenantCreatedHandler } from "./usecases/consumers.js";
-import type { Logger, Store, UseCaseDeps } from "./usecases/ports.js";
+import type { EventPublisher, Logger, Store, UseCaseDeps } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -67,6 +71,21 @@ async function main(): Promise<void> {
     logger.info({ tenantId }, "Provisioned a local tenant");
   }
 
+  // Published events go through the outbox; the relay publishes them. The stream and the outbox keep them equally long.
+  const retentionMs = config.streamMaxAgeDays * DAY_MS;
+  let publisher: EventPublisher;
+  let nats: NatsEventPublisher | null = null;
+  if (config.natsUrl !== null) {
+    nats = new NatsEventPublisher(config.natsUrl, logger, retentionMs);
+    // Not awaited: the service starts without the broker, and the relay keeps trying.
+    nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
+    publisher = nats;
+  } else {
+    logger.warn({}, "NATS_URL is not set: events are only logged (APP_ENV=local)");
+    publisher = new MemoryEventPublisher(logger);
+  }
+  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, retentionMs });
+
   // Consumed events. Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
   const consumer =
     config.natsUrl === null
@@ -96,6 +115,7 @@ async function main(): Promise<void> {
   });
   await app.listen({ host: "0.0.0.0", port: config.port });
   consumer?.start();
+  relay.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
@@ -106,11 +126,13 @@ async function main(): Promise<void> {
       closeServer: async () => {
         await app.close();
       },
-      stopRelay: () => Promise.resolve(),
+      stopRelay: () => relay.stop(),
       stopJobs: async () => {
         await consumer?.stop();
       },
-      closeEvents: () => Promise.resolve(),
+      closeEvents: async () => {
+        await nats?.close();
+      },
       closeDatabase: async () => {
         await pool?.end();
       },

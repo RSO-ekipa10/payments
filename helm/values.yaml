@@ -27,6 +27,10 @@ env:
   AUTH_ROLES_CLAIM: realm_access.roles
   AUTH_TENANT_CLAIM: organization
   DATABASE_POOL_MAX: "5"
+  OUTBOX_POLL_MS: "300"
+  # How long the PAYMENTS stream keeps a message and the outbox a published row. Keep it the same in every service: a
+  # service deployed later reads the older events from the streams.
+  STREAM_MAX_AGE_DAYS: "30"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the
   # 10 seconds a close may take it has to fit into terminationGracePeriodSeconds (30 in the Deployment).
   SHUTDOWN_DELAY_MS: "5000"

@@ -14,6 +14,20 @@ payment provider. An amount is always one integer called `amount`, from 1 to 1 0
 nothing converts between units. Anything else (a string, a fraction, 0, a negative number) is a `400` that names the
 field (`src/domain/amount.ts`).
 
+## Events
+
+The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
+
+| Direction | Event | Stream |
+|---|---|---|
+| publishes | `DepositSucceeded`, `DepositFailed`, `WithdrawalSucceeded`, `WithdrawalFailed` | `PAYMENTS`, subject `chance.payments.<Event>.<tenantId>` |
+| consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
+
+Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
+(transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
+only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
+the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
+
 ## Configuration
 
 Environment variables, checked at start (`src/config.ts`): a production run stops with a message that names every
@@ -27,6 +41,9 @@ then keeps data in memory and logs events.
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service |
 | `NATS_URL` | no | NATS server with JetStream |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
+| `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
+| `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
+| `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
 
 In the cluster the Secret `payments-env` holds `DATABASE_URL`; the other settings are in the chart's ConfigMap.

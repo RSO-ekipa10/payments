@@ -29,6 +29,8 @@ describe("loadConfig", () => {
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
       localTenantIds: [],
+      outboxPollMs: 300,
+      streamMaxAgeDays: 30,
       natsUrl: production.NATS_URL,
       auth: { audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       shutdownDelayMs: 5000,
@@ -60,6 +62,15 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, PORT: "0" })).toEqual(["PORT must be an integer from 1 to 65535"]);
     expect(problemsOf({ ...production, PORT: "80.5" })).toEqual(["PORT must be an integer from 1 to 65535"]);
     expect(problemsOf({ ...production, DATABASE_POOL_MAX: "100" })).toEqual(["DATABASE_POOL_MAX must be an integer from 1 to 50"]);
+  });
+
+  it.each([
+    ["OUTBOX_POLL_MS", "49"],
+    ["OUTBOX_POLL_MS", "60001"],
+    ["STREAM_MAX_AGE_DAYS", "0"],
+    ["STREAM_MAX_AGE_DAYS", "366"],
+  ])("refuses %s=%s", (name, value) => {
+    expect(problemsOf({ ...production, [name]: value })).toEqual([expect.stringContaining(name)]);
   });
 
   it("limits the drain delay to what fits the chart's 30 seconds", () => {

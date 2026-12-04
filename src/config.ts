@@ -25,6 +25,13 @@ export interface Config {
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
   localTenantIds: string[];
+  /** The relay's pause between two looks at an empty outbox. */
+  outboxPollMs: number;
+  /**
+   * How long the PAYMENTS stream keeps a message, and the outbox a published row; the same in every service, so one
+   * deployed later still reads the older events.
+   */
+  streamMaxAgeDays: number;
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
    * and the endpoints stop sending requests; only then does it close the server, the loops and the pools.
@@ -126,6 +133,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     natsUrl,
     auth,
     localTenantIds: localTenantIds.map((id) => id.toLowerCase()),
+    outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
+    streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", 30, 1, 365),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };
