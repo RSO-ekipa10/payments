@@ -1,9 +1,12 @@
 # Defaults, safe for a local cluster; values-dev.yaml and values-prod.yaml override them. The pipeline sets
-# image.repository and image.tag (sha-<commit>) with --set-string; secrets never go into values.
+# image.repository, image.tag (sha-<commit>) and image.digest with --set-string; secrets never go into values.
 
 image:
   repository: docker.io/example/payments
   tag: latest
+  # sha256:<64 hex digits> of the image the pipeline built. Set, the Pods pull exactly that image, whatever the tag
+  # points at by then; the tag stays in the reference for people to read.
+  digest: ""
   pullPolicy: IfNotPresent
 
 replicaCount: 1

@@ -32,6 +32,11 @@
           "type": "string",
           "minLength": 1
         },
+        "digest": {
+          "type": "string",
+          "description": "Empty, or the image's sha256 digest as the registry gives it.",
+          "pattern": "^(sha256:[0-9a-f]{64})?$"
+        },
         "pullPolicy": {
           "type": "string",
           "enum": [
