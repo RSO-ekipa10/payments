@@ -8,12 +8,15 @@ import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
 import { registerMoneyRoutes } from "./routes/money.js";
+import { registerWebhookRoutes } from "./routes/webhooks.js";
+import type { WebhookOptions } from "./routes/webhooks.js";
 
 export interface WebDeps {
   logger: PinoLogger;
   auth: AuthOptions;
   health: HealthChecks;
   useCases: UseCases;
+  webhook: WebhookOptions;
 }
 
 export interface RegisteredRoute {
@@ -63,7 +66,9 @@ export function buildApp(deps: WebDeps): FastifyInstance {
 
   registerProblemHandlers(app);
   registerHealthRoutes(app, deps.health);
+  // The money routes check a user token; the webhook has none, its signature stands in.
   registerMoneyRoutes(app, deps.useCases, deps.auth);
+  registerWebhookRoutes(app, deps.useCases, deps.webhook);
 
   return app;
 }

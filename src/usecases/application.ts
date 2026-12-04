@@ -3,6 +3,8 @@ import type { Withdrawal } from "../domain/withdrawal.js";
 import { createDeposit, getDeposit } from "./deposits.js";
 import type { DepositResult } from "./deposits.js";
 import type { PaymentsDeps } from "./ports.js";
+import { handleProviderEvent } from "./provider-events.js";
+import type { ProviderEvent, WebhookOutcome } from "./provider-events.js";
 import type { TenantCaller } from "./support.js";
 import { getWithdrawal, requestWithdrawal } from "./withdrawals.js";
 import type { WithdrawalResult } from "./withdrawals.js";
@@ -13,6 +15,7 @@ export interface UseCases {
   getDeposit(caller: TenantCaller, id: string): Promise<Deposit>;
   requestWithdrawal(caller: TenantCaller, input: { idempotencyKey: unknown; amount: unknown }): Promise<WithdrawalResult>;
   getWithdrawal(caller: TenantCaller, id: string): Promise<Withdrawal>;
+  handleProviderEvent(event: ProviderEvent): Promise<WebhookOutcome>;
 }
 
 export function createUseCases(deps: PaymentsDeps): UseCases {
@@ -21,5 +24,6 @@ export function createUseCases(deps: PaymentsDeps): UseCases {
     getDeposit: (caller, id) => getDeposit(deps, caller, id),
     requestWithdrawal: (caller, input) => requestWithdrawal(deps, caller, input),
     getWithdrawal: (caller, id) => getWithdrawal(deps, caller, id),
+    handleProviderEvent: (event) => handleProviderEvent(deps, event),
   };
 }

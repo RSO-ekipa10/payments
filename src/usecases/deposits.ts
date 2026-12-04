@@ -1,10 +1,11 @@
 import { parseAmount } from "../domain/amount.js";
-import { attachCheckoutSession, deferDepositCheck, newDeposit } from "../domain/deposit.js";
-import type { Deposit } from "../domain/deposit.js";
+import { attachCheckoutSession, deferDepositCheck, failDeposit, newDeposit, succeedDeposit } from "../domain/deposit.js";
+import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
+import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
 import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
-import type { PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, checkIdempotencyKey, providerUnavailable, requestHash } from "./support.js";
+import type { Caller, CheckoutSessionStatus, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
+import { addMs, checkIdempotencyKey, eventContext, outboxMessage, providerUnavailable, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 const MINUTE_MS = 60_000;
@@ -97,4 +98,32 @@ export async function getDeposit(deps: UseCaseDeps, caller: TenantCaller, id: st
   const deposit = isUuid(id) ? await deps.store.tenantTransaction(caller.tenantId, (repos) => repos.deposits.get(id.toLowerCase())) : null;
   if (deposit === null || deposit.userId !== caller.userId) throw new NotFound("deposit_not_found", "No such deposit");
   return deposit;
+}
+
+export type DepositVerdict = { to: "succeeded" } | { to: "failed"; reason: DepositFailureReason };
+
+/** What the session's state means for its deposit; null while the buyer has not decided. */
+export function depositVerdictOf(status: CheckoutSessionStatus): DepositVerdict | null {
+  switch (status) {
+    case "open":
+      return null;
+    case "completed":
+      return { to: "succeeded" };
+    case "declined":
+    case "expired":
+      return { to: "failed", reason: status };
+  }
+}
+
+/** Ends a pending deposit and writes its event in the same transaction (REL-01). `trigger` is what the event was caused by. */
+export async function settleDeposit(repos: TenantRepositories, deps: Pick<UseCaseDeps, "ids">, deposit: Deposit, verdict: DepositVerdict, trigger: Caller, now: Date): Promise<Deposit> {
+  const context = eventContext(deps, trigger, now);
+  const settled = guardDomain(() => (verdict.to === "succeeded" ? succeedDeposit(deposit, now) : failDeposit(deposit, verdict.reason, now)));
+  const event =
+    verdict.to === "succeeded"
+      ? outboxMessage("DepositSucceeded", depositSucceededEvent(settled, now, context), settled.id, now)
+      : outboxMessage("DepositFailed", depositFailedEvent(settled, verdict.reason, now, context), settled.id, now);
+  await repos.deposits.save(settled);
+  await repos.outbox.add(event);
+  return settled;
 }

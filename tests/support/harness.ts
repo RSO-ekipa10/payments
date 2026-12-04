@@ -5,6 +5,7 @@ import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js"
 import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import { webhookSignature } from "../../src/domain/webhook-signature.js";
 import { createLogger } from "../../src/logger.js";
 import { createUseCases } from "../../src/usecases/application.js";
 import type { Caller, Clock, IdGenerator, Logger, PaymentsDeps, RuntimeSettings } from "../../src/usecases/ports.js";
@@ -68,6 +69,8 @@ export class TestSettings implements RuntimeSettings {
     return this.payoutsFail;
   }
 }
+
+export const WEBHOOK_SECRET = "webhook-secret-of-the-tests";
 
 export const CHECKOUT = { successUrl: "https://chance.example/deposits/success", cancelUrl: "https://chance.example/deposits/cancelled" };
 
@@ -146,6 +149,7 @@ export async function createHarness(options: { probes?: boolean } = {}) {
     auth,
     health: { ping: () => core.store.ping(), isDraining: () => draining },
     useCases: createUseCases(core.deps),
+    webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
   });
   if (options.probes) addProbeRoutes(app, auth);
   await app.ready();
@@ -153,6 +157,20 @@ export async function createHarness(options: { probes?: boolean } = {}) {
   /** Authorization header with a token of the given claims. */
   async function bearer(tokenOptions?: Parameters<typeof keys.sign>[0]) {
     return { authorization: `Bearer ${await keys.sign(tokenOptions)}` };
+  }
+
+  /**
+   * Posts a webhook as the provider would: `body` (an object, or text sent as it is) signed with the secret at the test
+   * clock's time, unless `signature` gives the header instead (null: none).
+   */
+  async function webhook(body: unknown, options: { signature?: string | null } = {}) {
+    const raw = typeof body === "string" ? body : JSON.stringify(body);
+    const t = String(Math.floor(core.clock.now().getTime() / 1000));
+    const signature = options.signature === undefined ? `t=${t},v1=${webhookSignature(WEBHOOK_SECRET, t, raw).toString("hex")}` : options.signature;
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (signature !== null) headers["provider-signature"] = signature;
+    const response = await app.inject({ method: "POST", url: "/v1/webhooks/payment-provider", headers, payload: raw });
+    return { status: response.statusCode, headers: response.headers, body: response.json<Record<string, any>>() };
   }
 
   /** From now on the key resolver rejects with this error; null makes it work again. */
@@ -164,5 +182,5 @@ export async function createHarness(options: { probes?: boolean } = {}) {
     draining = value;
   };
 
-  return { ...core, app, keys, bearer, logLines, failKeys, setDraining };
+  return { ...core, app, keys, bearer, webhook, logLines, failKeys, setDraining };
 }

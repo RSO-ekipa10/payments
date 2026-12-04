@@ -1,10 +1,11 @@
 import { parseAmount } from "../domain/amount.js";
 import { isUuid } from "../domain/ids.js";
-import { markDebited, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../domain/withdrawal.js";
-import type { Withdrawal } from "../domain/withdrawal.js";
+import { withdrawalFailedEvent, withdrawalSucceededEvent } from "../domain/events.js";
+import { failWithdrawal, markDebited, markPaidOut, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../domain/withdrawal.js";
+import type { Withdrawal, WithdrawalFailureReason } from "../domain/withdrawal.js";
 import { Conflict, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
-import type { DebitOutcome, PaymentsDeps, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, backoffMs, checkIdempotencyKey, requestHash } from "./support.js";
+import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, TenantRepositories, UseCaseDeps } from "./ports.js";
+import { addMs, backoffMs, checkIdempotencyKey, eventContext, outboxMessage, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 /** The debit job leaves a fresh withdrawal alone this long: the request that stored it is still asking trading. */
@@ -101,4 +102,47 @@ export async function getWithdrawal(deps: UseCaseDeps, caller: TenantCaller, id:
   const withdrawal = isUuid(id) ? await deps.store.tenantTransaction(caller.tenantId, (repos) => repos.withdrawals.get(id.toLowerCase())) : null;
   if (withdrawal === null || withdrawal.userId !== caller.userId) throw new NotFound("withdrawal_not_found", "No such withdrawal");
   return withdrawal;
+}
+
+export type PayoutVerdict = { to: "paid_out" } | { to: "failed"; reason: WithdrawalFailureReason };
+
+/** What the payout's state means for its withdrawal; null while the provider has not settled it. */
+export function payoutVerdictOf(status: PayoutStatus): PayoutVerdict | null {
+  switch (status) {
+    case "pending":
+      return null;
+    case "paid":
+      return { to: "paid_out" };
+    case "failed":
+      return { to: "failed", reason: "declined" };
+  }
+}
+
+/**
+ * Ends a debited withdrawal and writes its event in the same transaction (REL-01). A failed one also logs a warning
+ * that starts with "WithdrawalFailed": the log alert (REQ-19) matches that text, so it fires without trading's help.
+ */
+export async function settleWithdrawal(
+  repos: TenantRepositories,
+  deps: Pick<UseCaseDeps, "ids" | "logger">,
+  withdrawal: Withdrawal,
+  verdict: PayoutVerdict,
+  trigger: Caller,
+  now: Date,
+): Promise<Withdrawal> {
+  const context = eventContext(deps, trigger, now);
+  if (verdict.to === "paid_out") {
+    const paid = guardDomain(() => markPaidOut(withdrawal, now));
+    await repos.withdrawals.save(paid);
+    await repos.outbox.add(outboxMessage("WithdrawalSucceeded", withdrawalSucceededEvent(paid, now, context), paid.id, now));
+    return paid;
+  }
+  const failed = guardDomain(() => failWithdrawal(withdrawal, verdict.reason, now));
+  await repos.withdrawals.save(failed);
+  await repos.outbox.add(outboxMessage("WithdrawalFailed", withdrawalFailedEvent(failed, verdict.reason, now, context), failed.id, now));
+  deps.logger.warn(
+    { withdrawalId: failed.id, tenantId: failed.tenantId, reason: verdict.reason, correlationId: context.correlationId },
+    "WithdrawalFailed: the payout failed, trading is asked to refund the credits",
+  );
+  return failed;
 }

@@ -127,6 +127,7 @@ describe("a real remote key set (jose createRemoteJWKSet against a local server)
       auth,
       health: { ping: () => Promise.resolve(), isDraining: () => false },
       useCases: createUseCases(createCore().deps),
+      webhook: { secret: null, nowSeconds: () => 0 },
     });
     addProbeRoutes(app, auth);
     await app.ready();

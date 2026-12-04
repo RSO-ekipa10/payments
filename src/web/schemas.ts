@@ -1,7 +1,10 @@
 import type { Deposit } from "../domain/deposit.js";
 import { isUuid } from "../domain/ids.js";
+import { isStorableText } from "../domain/text.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
 import { ValidationFailed } from "../usecases/errors.js";
+import type { FieldError } from "../usecases/errors.js";
+import type { ProviderEvent } from "../usecases/provider-events.js";
 
 // The routes' answers as JSON schemas (contracts/openapi.yaml has the same shapes; tests/support/contracts checks them),
 // and the checks of their input. Input is checked by hand, not by a schema: the schema check would coerce "500" or true
@@ -71,6 +74,7 @@ export const schemas = {
   },
   deposit: { response: { 200: depositSchema, 201: depositSchema, ...errorResponses } },
   withdrawal: { response: { 200: withdrawalSchema, 202: withdrawalSchema, ...errorResponses } },
+  webhook: { response: { 200: { type: "object", properties: { status: text } }, ...errorResponses } },
 } as const;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -84,6 +88,31 @@ export function amountOf(body: unknown): unknown {
   if (!("amount" in body)) problems.push({ field: "amount", message: "is required" });
   if (problems.length > 0) throw new ValidationFailed(problems);
   return body["amount"];
+}
+
+const OBJECT_KINDS: ReadonlySet<string> = new Set<ProviderEvent["objectKind"]>(["checkout_session", "payout"]);
+// Ids and the type end up in a table: text PostgreSQL cannot keep as it is (a NUL, half a surrogate pair) is refused.
+const isShortText = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= 255 && isStorableText(value);
+
+/** The provider's thin webhook body, read only after its signature held: the event and the object it is about. */
+export function providerEventOf(rawBody: Buffer): Omit<ProviderEvent, "correlationId"> {
+  let body: unknown;
+  try {
+    body = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    throw new ValidationFailed([{ field: "body", message: "is no JSON" }]);
+  }
+  if (!isObject(body)) throw new ValidationFailed([{ field: "body", message: "must be a JSON object" }]);
+  const data = isObject(body["data"]) ? body["data"] : {};
+  const { id, type } = body;
+  const { object: kind, id: objectId } = data;
+  const problems: FieldError[] = [];
+  if (!isShortText(id)) problems.push({ field: "id", message: "must be text of 1 to 255 characters" });
+  if (!isShortText(type)) problems.push({ field: "type", message: "must be text of 1 to 255 characters" });
+  if (typeof kind !== "string" || !OBJECT_KINDS.has(kind)) problems.push({ field: "data.object", message: "must be checkout_session or payout" });
+  if (!isShortText(objectId)) problems.push({ field: "data.id", message: "must be text of 1 to 255 characters" });
+  if (problems.length > 0) throw new ValidationFailed(problems);
+  return { id: id as string, type: type as string, objectKind: kind as ProviderEvent["objectKind"], objectId: objectId as string };
 }
 
 /** The `{id}` of a path: a UUID, in lower case. */

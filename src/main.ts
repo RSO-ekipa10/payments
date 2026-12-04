@@ -155,6 +155,7 @@ async function main(): Promise<void> {
     },
     health: { ping: () => store.ping(), isDraining: () => shuttingDown },
     useCases,
+    webhook: { secret: config.provider?.webhookSecret ?? null, nowSeconds: () => Math.floor(Date.now() / 1000) },
   });
   await app.listen({ host: "0.0.0.0", port: config.port });
   consumer?.start();
