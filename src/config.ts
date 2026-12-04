@@ -8,6 +8,21 @@ export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
 
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
+/** The payment provider. Null only in a local run, which uses an in-memory provider. */
+export interface ProviderConfig {
+  baseUrl: string;
+  /** The one merchant's key (a Secret). */
+  apiKey: string;
+  /** Signs the provider's webhooks (a Secret). */
+  webhookSecret: string;
+}
+
+/** Where the payment page sends the buyer back. Settings only: a request never chooses them. */
+export interface CheckoutConfig {
+  successUrl: string;
+  cancelUrl: string;
+}
+
 export interface AuthConfig {
   jwksUrl: string;
   issuer: string;
@@ -27,6 +42,8 @@ export interface Config {
   databasePoolMax: number;
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
+  provider: ProviderConfig | null;
+  checkout: CheckoutConfig;
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
   localTenantIds: string[];
@@ -64,11 +81,15 @@ export class ConfigError extends Error {
   }
 }
 
-// Token settings of a local run, for a Keycloak on port 8081. Tokens are verified there too.
+// Settings of a local run: a Keycloak on port 8081 (tokens are verified there too) and the web app's dev server.
 const LOCAL_AUTH = {
   jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
   issuer: "http://localhost:8081/realms/chance",
   audience: "chance",
+};
+const LOCAL_CHECKOUT: CheckoutConfig = {
+  successUrl: "http://localhost:5173/deposits/success",
+  cancelUrl: "http://localhost:5173/deposits/cancelled",
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -123,12 +144,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = url("DATABASE_URL", ["postgres:", "postgresql:"], required("DATABASE_URL", "the connection string of the service's PostgreSQL database"));
   const natsUrl = url("NATS_URL", ["nats:", "tls:"], required("NATS_URL", "the NATS server"));
 
-  const authText = (name: string, local: string, hint: string): string => required(name, hint) ?? local;
-  const jwksUrl = url("AUTH_JWKS_URL", ["http:", "https:"], authText("AUTH_JWKS_URL", LOCAL_AUTH.jwksUrl, "the JWKS URL of the identity provider"));
+  // The provider's address, its API key and the webhook secret come as a set: all three, or none in a local run.
+  const providerUrl = url("PROVIDER_BASE_URL", ["http:", "https:"], required("PROVIDER_BASE_URL", "the base URL of the payment provider"));
+  const providerSecrets = { PROVIDER_API_KEY: text("PROVIDER_API_KEY"), WEBHOOK_SECRET: text("WEBHOOK_SECRET") };
+  const providerSet = text("PROVIDER_BASE_URL") !== undefined;
+  for (const [name, value] of Object.entries(providerSecrets)) {
+    if (providerSet && value === undefined) problems.push(`${name} is required with PROVIDER_BASE_URL`);
+    if (!providerSet && value !== undefined) problems.push(`${name} is set but PROVIDER_BASE_URL is not`);
+  }
+  const { PROVIDER_API_KEY: apiKey, WEBHOOK_SECRET: webhookSecret } = providerSecrets;
+  const provider = providerUrl !== null && apiKey !== undefined && webhookSecret !== undefined ? { baseUrl: providerUrl, apiKey, webhookSecret } : null;
+
+  // What a local run may leave out falls back to the local stand-ins above.
+  const orLocal = (name: string, local: string, hint: string): string => required(name, hint) ?? local;
+  const httpUrlOrLocal = (name: string, local: string, hint: string): string => url(name, ["http:", "https:"], orLocal(name, local, hint)) ?? local;
+  const checkout: CheckoutConfig = {
+    successUrl: httpUrlOrLocal("DEPOSIT_SUCCESS_URL", LOCAL_CHECKOUT.successUrl, "where the payment page sends the buyer after paying"),
+    cancelUrl: httpUrlOrLocal("DEPOSIT_CANCEL_URL", LOCAL_CHECKOUT.cancelUrl, "where the payment page sends the buyer after declining"),
+  };
   const auth: AuthConfig = {
-    jwksUrl: jwksUrl ?? LOCAL_AUTH.jwksUrl,
-    issuer: authText("AUTH_ISSUER", LOCAL_AUTH.issuer, "the issuer (iss) of the tokens"),
-    audience: authText("AUTH_AUDIENCE", LOCAL_AUTH.audience, "the audience (aud) of the tokens"),
+    jwksUrl: httpUrlOrLocal("AUTH_JWKS_URL", LOCAL_AUTH.jwksUrl, "the JWKS URL of the identity provider"),
+    issuer: orLocal("AUTH_ISSUER", LOCAL_AUTH.issuer, "the issuer (iss) of the tokens"),
+    audience: orLocal("AUTH_AUDIENCE", LOCAL_AUTH.audience, "the audience (aud) of the tokens"),
     rolesClaim: text("AUTH_ROLES_CLAIM") ?? "realm_access.roles",
     tenantClaim: text("AUTH_TENANT_CLAIM") ?? "organization",
   };
@@ -151,6 +188,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     natsUrl,
+    provider,
+    checkout,
     auth,
     localTenantIds: localTenantIds.map((id) => id.toLowerCase()),
     forcePayoutFailure: flag("FORCE_PAYOUT_FAILURE", false),

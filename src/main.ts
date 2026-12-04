@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { RuntimeConfig } from "./adapters/config/runtime-config.js";
+import { FakePaymentProvider } from "./adapters/memory/fake-provider.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
@@ -9,14 +10,16 @@ import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { createUseCases } from "./usecases/application.js";
 import { TENANT_CREATED_CONSUMER, tenantCreatedHandler } from "./usecases/consumers.js";
-import type { EventPublisher, Logger, Store, UseCaseDeps } from "./usecases/ports.js";
+import type { EventPublisher, Logger, PaymentProvider, PaymentsDeps, Store } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -80,7 +83,17 @@ async function main(): Promise<void> {
     logger.warn({}, "DATABASE_URL is not set: all data stays in memory (APP_ENV=local)");
     store = new MemoryStore();
   }
-  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
+
+  let provider: PaymentProvider;
+  if (config.provider !== null) {
+    provider = new PaymentProviderClient({ baseUrl: config.provider.baseUrl, apiKey: config.provider.apiKey });
+  } else {
+    logger.warn({}, "PROVIDER_BASE_URL is not set: an in-memory payment provider stands in (APP_ENV=local)");
+    provider = new FakePaymentProvider();
+  }
+
+  const deps: PaymentsDeps = { store, clock: systemClock, ids: randomIds, logger, provider, settings: runtimeConfig, checkout: config.checkout };
+  const useCases = createUseCases(deps);
 
   // Local only: there is no broker to deliver their TenantCreated.
   for (const tenantId of config.localTenantIds) {
@@ -129,6 +142,7 @@ async function main(): Promise<void> {
       tenantClaim: config.auth.tenantClaim,
     },
     health: { ping: () => store.ping(), isDraining: () => shuttingDown },
+    useCases,
   });
   await app.listen({ host: "0.0.0.0", port: config.port });
   consumer?.start();

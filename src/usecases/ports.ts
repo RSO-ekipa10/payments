@@ -228,3 +228,16 @@ export interface UseCaseDeps {
   ids: IdGenerator;
   logger: Logger;
 }
+
+/** Where the payment page sends the buyer back: settings, never anything from a request. */
+export interface CheckoutUrls {
+  successUrl: string;
+  cancelUrl: string;
+}
+
+/** What the money use cases and the background jobs need on top. */
+export interface PaymentsDeps extends UseCaseDeps {
+  provider: PaymentProvider;
+  settings: RuntimeSettings;
+  checkout: CheckoutUrls;
+}

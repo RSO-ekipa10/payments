@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { natsSubject } from "../domain/events.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { ValidationFailed } from "./errors.js";
-import type { Caller, IdGenerator, OutboxMessage } from "./ports.js";
+import { PaymentProviderRejected, PaymentProviderUnavailable, Unavailable, ValidationFailed } from "./errors.js";
+import type { Caller, IdGenerator, Logger, OutboxMessage } from "./ports.js";
 
 /** The longest user id (the identity provider's subject) a path or an event may name. */
 export const USER_ID_MAX_LENGTH = 255;
@@ -16,9 +16,9 @@ export interface TenantCaller extends Caller {
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,255}$/;
 
 export function checkIdempotencyKey(key: unknown): asserts key is string {
-  if (typeof key !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(key)) {
-    throw new ValidationFailed([{ field: "Idempotency-Key", message: "must be 1 to 255 characters of A-Z a-z 0-9 . _ : -" }]);
-  }
+  if (typeof key === "string" && IDEMPOTENCY_KEY_PATTERN.test(key)) return;
+  const message = key === undefined ? "is required" : "must be 1 to 255 characters of A-Z a-z 0-9 . _ : -";
+  throw new ValidationFailed([{ field: "Idempotency-Key", message }]);
 }
 
 /** A digest of what was asked for: the same key with another digest is a conflict. */
@@ -45,3 +45,22 @@ export const outboxMessage = (name: EventName, event: CloudEvent<unknown>, aggre
   payload: event,
   createdAt: now,
 });
+
+/** How long a caller waits after the provider failed: an outage passes by itself, a refusal needs a fix on our side. */
+export const PROVIDER_RETRY_AFTER_SECONDS = { unavailable: 10, rejected: 60 } as const;
+
+/**
+ * A failed provider call as the 503 a caller can act on, logged by what it means: an outage as a warning, a refusal (a
+ * wrong key, a call the provider does not take: our own bug or setting) as an error. Null for any other error.
+ */
+export function providerUnavailable(error: unknown, logger: Logger, what: string): Unavailable | null {
+  if (error instanceof PaymentProviderUnavailable) {
+    logger.warn({ err: error }, `The payment provider is unavailable: ${what}`);
+    return new Unavailable("provider_unavailable", "The payment provider cannot be reached right now, try again shortly", PROVIDER_RETRY_AFTER_SECONDS.unavailable, { cause: error });
+  }
+  if (error instanceof PaymentProviderRejected) {
+    logger.error({ err: error, status: error.status, providerCode: error.code }, `The payment provider refused a call: ${what}`);
+    return new Unavailable("provider_unavailable", "The payment provider cannot take this request right now, try again later", PROVIDER_RETRY_AFTER_SECONDS.rejected, { cause: error });
+  }
+  return null;
+}

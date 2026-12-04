@@ -1,13 +1,16 @@
 import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
+import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { createLogger } from "../../src/logger.js";
-import type { Caller, Clock, IdGenerator, Logger, UseCaseDeps } from "../../src/usecases/ports.js";
+import { createUseCases } from "../../src/usecases/application.js";
+import type { Caller, Clock, IdGenerator, Logger, PaymentsDeps, RuntimeSettings } from "../../src/usecases/ports.js";
+import type { TenantCaller } from "../../src/usecases/support.js";
 import { parseAmount } from "../../src/domain/amount.js";
 import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
-import { authenticate, requireAuth, requireTenantUser } from "../../src/web/auth.js";
+import { authenticate, requireAuth, tenantUserOf } from "../../src/web/auth.js";
 import type { AuthOptions } from "../../src/web/auth.js";
 import { buildApp } from "../../src/web/app.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
@@ -54,16 +57,31 @@ export class SequentialIds implements IdGenerator {
 /** The caller of a request, with ids that say which one (n). */
 export const caller = (userId = "user-1", n = 1): Caller => ({ userId, correlationId: `corr-${n}`, causationId: `req-${n}` });
 
-/** The store, clock, ids and logger of the use cases, in memory, for tests to look into. */
+/** A trader of a tenant, as the money routes pass one to the use cases. */
+export const tenantCaller = (userId = "user-1", tenantId = TENANT_A, n = 1): TenantCaller => ({ ...caller(userId, n), tenantId });
+
+/** The runtime keys, set by hand. */
+export class TestSettings implements RuntimeSettings {
+  payoutsFail = false;
+  forcePayoutFailure(): boolean {
+    return this.payoutsFail;
+  }
+}
+
+export const CHECKOUT = { successUrl: "https://chance.example/deposits/success", cancelUrl: "https://chance.example/deposits/cancelled" };
+
+/** Everything the use cases depend on, in memory and on a test clock, for tests to look into and steer. */
 export function createCore() {
   const store = new MemoryStore();
   const clock = new TestClock();
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
-  const deps: UseCaseDeps = { store, clock, ids, logger };
+  const provider = new FakePaymentProvider({ now: () => clock.now() });
+  const settings = new TestSettings();
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, settings, checkout: CHECKOUT };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
-  return { store, clock, ids, logger, deps, publisher };
+  return { store, clock, ids, logger, provider, settings, deps, publisher };
 }
 
 /** Gives the tenants their schema, as their TenantCreated would. */
@@ -78,7 +96,7 @@ export async function provisionTenants(core: ReturnType<typeof createCore>, ...t
 export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
   const onRequest = authenticate(auth);
   app.get("/_probe/whoami", { onRequest }, (request) => ({ userId: requireAuth(request).userId }));
-  app.get("/_probe/me", { onRequest }, (request) => requireTenantUser(request));
+  app.get("/_probe/me", { onRequest }, (request) => tenantUserOf(request.auth));
   app.get("/_probe/unavailable", { onRequest }, () => {
     throw new Unavailable("provider_unavailable", "The payment provider is down", 7);
   });
@@ -125,6 +143,7 @@ export async function createHarness(options: { probes?: boolean } = {}) {
     logger: createLogger("info", sink),
     auth,
     health: { ping: () => core.store.ping(), isDraining: () => draining },
+    useCases: createUseCases(core.deps),
   });
   if (options.probes) addProbeRoutes(app, auth);
   await app.ready();
