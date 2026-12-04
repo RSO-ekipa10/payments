@@ -12,7 +12,8 @@ service:
   port: 8080
 
 # Secret settings come from this Secret as environment variables: DATABASE_URL, PROVIDER_API_KEY and WEBHOOK_SECRET
-# (the provider's key and the secret that signs its webhooks). The pipeline creates it from the
+# (the provider's key and the secret that signs its webhooks), and KEYCLOAK_CLIENT_SECRET (the client "payments",
+# whose token trading accepts). The pipeline creates it from the
 # organization secret PAYMENTS_ENV; it is optional so the chart renders without it (a Pod without a required setting
 # stops at start with a message that names it).
 existingSecret: payments-env
@@ -29,6 +30,10 @@ env:
   AUTH_TENANT_CLAIM: organization
   DATABASE_POOL_MAX: "5"
   PROVIDER_BASE_URL: http://payment-provider:8080
+  # Trading's debit, on trading's internal port, and the realm's token endpoint for the service token it wants.
+  TRADING_BASE_URL: http://trading:8081
+  KEYCLOAK_TOKEN_URL: http://identity:8080/realms/chance/protocol/openid-connect/token
+  KEYCLOAK_CLIENT_ID: payments
   # Where the payment page sends the buyer back: the web app's pages, as the browser reaches them. These defaults fit
   # the web app's dev server; prod takes them from the public host.
   DEPOSIT_SUCCESS_URL: http://localhost:5173/deposits/success

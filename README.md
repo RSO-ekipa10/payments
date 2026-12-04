@@ -24,6 +24,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 |---|---|
 | `POST /v1/deposits` | Starts a deposit of `{"amount": ...}` and answers `201` with the provider's payment page in `checkoutUrl` |
 | `GET /v1/deposits/{id}` | The caller's deposit as it is now: `pending`, `succeeded` or `failed` with its reason |
+| `POST /v1/withdrawals` | Requests a withdrawal of `{"amount": ...}`: trading debits the credits, and the answer is `202` with the status link |
+| `GET /v1/withdrawals/{id}` | The caller's withdrawal as it is now, from `requested` to `paid_out`, `rejected`, `failed` or `refunded` |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
 
 - `POST` needs an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer `200`
@@ -32,6 +34,14 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   payment. When the provider cannot be reached, the answer is `503` with `Retry-After` and the deposit waits; the
   same key finishes it. The payment page sends the buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, which
   are settings, never anything a request names.
+- A withdrawal is committed as `requested` before trading is asked to debit it (`POST /v1/internal/debits` of the
+  proposal `contracts/trading-debit.openapi.yaml`, idempotent by withdrawal id, with the service token of the Keycloak
+  client `payments`). Debited: `202`. Too few credits: the withdrawal is `rejected` and the answer `409`
+  `insufficient_credits`. Trading's circuit open before anything was sent: `rejected` as well, `503`
+  `trading_unavailable` with `Retry-After`. Both rejections name the stored withdrawal (`withdrawalId`, `Location`).
+- No final answer from trading (a timeout, a lost answer, `5xx`): the withdrawal stays `requested`, the answer is
+  `202`, and the debit is repeated with the same withdrawal id until trading answers. A repeated request answers `202`
+  while the saga runs and `200` once it has ended.
 
 ## Events
 
@@ -62,6 +72,9 @@ then keeps data in memory and logs events.
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |
 | `WEBHOOK_SECRET` | yes | The secret the provider signs its webhooks with |
+| `TRADING_BASE_URL` | no | Trading's base URL for the debit; the chart uses `http://trading:8081`, trading's internal port. Set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
+| `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
+| `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |
 | `DEPOSIT_SUCCESS_URL`, `DEPOSIT_CANCEL_URL` | no | Where the payment page sends the buyer back (the web app's pages); a local run defaults to the web app's dev server on port 5173 |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
 | `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037); the chart sets it. Unset, no file is watched |
@@ -72,9 +85,10 @@ then keeps data in memory and logs events.
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
 
-In the cluster the Secret `payments-env` holds `DATABASE_URL`, `PROVIDER_API_KEY` and `WEBHOOK_SECRET`; the other settings are in the chart's ConfigMap, and
-the runtime keys (`LOG_LEVEL`, `FORCE_PAYOUT_FAILURE`) in `runtime.json` of a second ConfigMap that is mounted as a
-directory and watched, so they change without a restart. Their order is defaults, then the file, then the environment.
+In the cluster the Secret `payments-env` holds `DATABASE_URL`, `PROVIDER_API_KEY`, `WEBHOOK_SECRET` and
+`KEYCLOAK_CLIENT_SECRET`; the other settings are in the chart's ConfigMap, and the runtime keys (`LOG_LEVEL`,
+`FORCE_PAYOUT_FAILURE`) in `runtime.json` of a second ConfigMap that is mounted as a directory and watched, so they
+change without a restart. Their order is defaults, then the file, then the environment.
 
 `AUTH_ISSUER`, `DEPOSIT_SUCCESS_URL` and `DEPOSIT_CANCEL_URL` in `helm/values-prod.yaml` are empty on purpose: their
 values (`https://<public host>/realms/chance`, `https://<public host>/deposits/success` and `.../deposits/cancelled`)

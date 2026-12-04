@@ -75,6 +75,7 @@
             "DATABASE_URL",
             "PROVIDER_API_KEY",
             "WEBHOOK_SECRET",
+            "KEYCLOAK_CLIENT_SECRET",
             "PORT",
             "RUNTIME_CONFIG_DIR",
             "FORCE_PAYOUT_FAILURE"
