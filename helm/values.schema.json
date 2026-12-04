@@ -73,6 +73,9 @@
         "not": {
           "enum": [
             "DATABASE_URL",
+            "PROVIDER_API_KEY",
+            "WEBHOOK_SECRET",
+            "KEYCLOAK_CLIENT_SECRET",
             "PORT",
             "RUNTIME_CONFIG_DIR",
             "FORCE_PAYOUT_FAILURE"
@@ -134,6 +137,7 @@
     },
     "networkPolicy": {
       "type": "object",
+      "description": "Each label set needs a label: an empty selector would admit every Pod (or every namespace).",
       "additionalProperties": false,
       "required": [
         "enabled"
@@ -144,12 +148,21 @@
         },
         "gatewayNamespaceLabels": {
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "string"
           }
         },
         "gatewayPodLabels": {
           "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "providerPodLabels": {
+          "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "string"
           }

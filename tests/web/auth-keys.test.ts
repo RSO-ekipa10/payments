@@ -6,8 +6,9 @@ import { createRemoteJWKSet, errors } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createLogger } from "../../src/logger.js";
+import { createUseCases } from "../../src/usecases/application.js";
 import { buildApp } from "../../src/web/app.js";
-import { addProbeRoutes, createHarness } from "../support/harness.js";
+import { addProbeRoutes, createCore, createHarness } from "../support/harness.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 
 // Signing keys that cannot be fetched are the identity provider's outage, not a wrong token: 503 with Retry-After,
@@ -125,6 +126,8 @@ describe("a real remote key set (jose createRemoteJWKSet against a local server)
       logger: createLogger("silent", sink),
       auth,
       health: { ping: () => Promise.resolve(), isDraining: () => false },
+      useCases: createUseCases(createCore().deps),
+      webhook: { secret: null, nowSeconds: () => 0 },
     });
     addProbeRoutes(app, auth);
     await app.ready();

@@ -7,6 +7,14 @@ const production = {
   AUTH_JWKS_URL: "http://keycloak:8080/realms/chance/protocol/openid-connect/certs",
   AUTH_ISSUER: "http://keycloak:8080/realms/chance",
   AUTH_AUDIENCE: "chance",
+  PROVIDER_BASE_URL: "http://payment-provider:8080",
+  PROVIDER_API_KEY: "the-provider-key-itself",
+  WEBHOOK_SECRET: "the-webhook-secret-itself",
+  DEPOSIT_SUCCESS_URL: "https://chance.example/deposits/success",
+  DEPOSIT_CANCEL_URL: "https://chance.example/deposits/cancelled",
+  TRADING_BASE_URL: "http://trading:8081",
+  KEYCLOAK_TOKEN_URL: "http://identity:8080/realms/chance/protocol/openid-connect/token",
+  KEYCLOAK_CLIENT_SECRET: "the-client-secret-itself",
 };
 
 const problemsOf = (env: NodeJS.ProcessEnv): string[] => {
@@ -36,16 +44,20 @@ describe("loadConfig", () => {
       outboxPollMs: 300,
       streamMaxAgeDays: 30,
       natsUrl: production.NATS_URL,
+      provider: { baseUrl: production.PROVIDER_BASE_URL, apiKey: production.PROVIDER_API_KEY, webhookSecret: production.WEBHOOK_SECRET },
+      checkout: { successUrl: production.DEPOSIT_SUCCESS_URL, cancelUrl: production.DEPOSIT_CANCEL_URL },
+      trading: { baseUrl: production.TRADING_BASE_URL, tokenUrl: production.KEYCLOAK_TOKEN_URL, clientId: "payments", clientSecret: production.KEYCLOAK_CLIENT_SECRET },
       auth: { audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       shutdownDelayMs: 5000,
     });
   });
 
   it("names every missing setting of a production run at once, without printing a value", () => {
-    const problems = problemsOf({});
-    for (const name of ["DATABASE_URL", "NATS_URL", "AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE"]) {
+    const problems = problemsOf({ PROVIDER_API_KEY: production.PROVIDER_API_KEY });
+    for (const name of ["DATABASE_URL", "NATS_URL", "PROVIDER_BASE_URL", "TRADING_BASE_URL", "KEYCLOAK_TOKEN_URL", "DEPOSIT_SUCCESS_URL", "DEPOSIT_CANCEL_URL", "AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE"]) {
       expect(problems.some((problem) => problem.startsWith(`${name} is required`)), name).toBe(true);
     }
+    expect(problems.join("\n")).not.toContain(production.PROVIDER_API_KEY);
   });
 
   it("allows a local run with nothing set: memory and local token settings", () => {
@@ -53,13 +65,46 @@ describe("loadConfig", () => {
       isLocal: true,
       databaseUrl: null,
       natsUrl: null,
+      provider: null,
+      trading: null,
+      // The web app's dev server.
+      checkout: { successUrl: "http://localhost:5173/deposits/success", cancelUrl: "http://localhost:5173/deposits/cancelled" },
       shutdownDelayMs: 0,
       auth: { issuer: "http://localhost:8081/realms/chance", audience: "chance" },
     });
   });
 
+  it("takes the provider's address, key and webhook secret only together", () => {
+    const { PROVIDER_API_KEY, WEBHOOK_SECRET, ...withoutSecrets } = production;
+    expect(problemsOf(withoutSecrets)).toEqual(["PROVIDER_API_KEY is required with PROVIDER_BASE_URL", "WEBHOOK_SECRET is required with PROVIDER_BASE_URL"]);
+    expect(problemsOf({ ...withoutSecrets, PROVIDER_API_KEY })).toEqual(["WEBHOOK_SECRET is required with PROVIDER_BASE_URL"]);
+    // In a local run a secret without the address is a mistake too: the in-memory provider would ignore it silently.
+    expect(problemsOf({ APP_ENV: "local", WEBHOOK_SECRET })).toEqual(["WEBHOOK_SECRET is set but PROVIDER_BASE_URL is not"]);
+    expect(loadConfig({ APP_ENV: "local", PROVIDER_BASE_URL: production.PROVIDER_BASE_URL, PROVIDER_API_KEY, WEBHOOK_SECRET }).provider).toEqual({
+      baseUrl: production.PROVIDER_BASE_URL,
+      apiKey: PROVIDER_API_KEY,
+      webhookSecret: WEBHOOK_SECRET,
+    });
+  });
+
   it("refuses a URL with the wrong scheme", () => {
     expect(problemsOf({ ...production, DATABASE_URL: "mysql://db/payments" })).toEqual([expect.stringContaining("DATABASE_URL must be a URL starting with postgres://")]);
+    expect(problemsOf({ ...production, DEPOSIT_SUCCESS_URL: "javascript:alert(1)" })).toEqual([expect.stringContaining("DEPOSIT_SUCCESS_URL must be a URL")]);
+    expect(problemsOf({ ...production, DEPOSIT_CANCEL_URL: "/deposits/cancelled" })).toEqual([expect.stringContaining("DEPOSIT_CANCEL_URL must be a URL")]);
+  });
+
+  it("takes trading's address and the service token's endpoint together, with the client secret and a client id", () => {
+    const { TRADING_BASE_URL, KEYCLOAK_TOKEN_URL, KEYCLOAK_CLIENT_SECRET } = production;
+    expect(problemsOf({ ...production, KEYCLOAK_CLIENT_SECRET: undefined })).toEqual(["KEYCLOAK_CLIENT_SECRET is required with KEYCLOAK_TOKEN_URL"]);
+    expect(problemsOf({ APP_ENV: "local", TRADING_BASE_URL, KEYCLOAK_CLIENT_SECRET })).toEqual(["TRADING_BASE_URL and KEYCLOAK_TOKEN_URL go together, but only TRADING_BASE_URL is set"]);
+    expect(problemsOf({ APP_ENV: "local", KEYCLOAK_CLIENT_SECRET })).toEqual(["KEYCLOAK_CLIENT_SECRET is set but KEYCLOAK_TOKEN_URL is not"]);
+    expect(loadConfig({ APP_ENV: "local", TRADING_BASE_URL, KEYCLOAK_TOKEN_URL, KEYCLOAK_CLIENT_SECRET, KEYCLOAK_CLIENT_ID: "payments-dev" }).trading).toMatchObject({ clientId: "payments-dev" });
+  });
+
+  it("refuses an http URL with a user name or password, wherever it would end up", () => {
+    expect(problemsOf({ ...production, TRADING_BASE_URL: "http://svc:pw@trading:8081" })).toEqual([expect.stringContaining("TRADING_BASE_URL must be a URL")]);
+    expect(problemsOf({ ...production, PROVIDER_BASE_URL: "http://merchant:pw@payment-provider:8080" })).toEqual([expect.stringContaining("PROVIDER_BASE_URL must be a URL")]);
+    expect(problemsOf({ ...production, DEPOSIT_SUCCESS_URL: "https://someone@chance.example/deposits/success" })).toEqual([expect.stringContaining("DEPOSIT_SUCCESS_URL must be a URL")]);
   });
 
   it("checks the integer settings against their ranges", () => {

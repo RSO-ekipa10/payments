@@ -1,6 +1,7 @@
 import { errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { isUuid } from "../domain/ids.js";
 import { HttpError } from "./problems.js";
 
 export interface AuthOptions {
@@ -194,9 +195,7 @@ export function requireAuth(request: FastifyRequest): AuthContext {
 }
 
 /** The roles that may deposit and withdraw. */
-export const MONEY_ROLES = ["trader", "tenant-admin"] as const;
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MONEY_ROLES: ReadonlySet<string> = new Set(["trader", "tenant-admin"]);
 
 export interface TenantUser {
   /** The token's tenant (a UUID), lower case. */
@@ -205,25 +204,27 @@ export interface TenantUser {
 }
 
 /**
- * Guard of the money endpoints: a trader or a tenant admin of a tenant. Tenant and user come from the verified token
- * only, never from the path, the query or the body; a resource of another tenant or user gets a 404 from the use case,
- * so its existence stays hidden.
+ * Who may move money: a trader or tenant admin whose token names a tenant. Tenant and user come from the verified
+ * token only, never from the path, the query or the body; another tenant's or user's resource is a 404 from the use
+ * case, so whether it exists stays hidden.
  */
-export function requireTenantUser(request: FastifyRequest): TenantUser {
-  const auth = requireAuth(request);
-  if (!auth.roles.some((role) => (MONEY_ROLES as readonly string[]).includes(role))) {
-    throw new HttpError(403, "forbidden", "The trader or tenant-admin role is required");
-  }
-  if (auth.tenantId === null || !UUID_PATTERN.test(auth.tenantId)) {
-    throw new HttpError(403, "no_tenant", "The token does not belong to a tenant");
-  }
+export function tenantUserOf(auth: AuthContext | null): TenantUser {
+  if (auth === null) throw unauthorized("A bearer token is required", "Bearer");
+  if (!auth.roles.some((role) => MONEY_ROLES.has(role))) throw new HttpError(403, "forbidden", "The trader or tenant-admin role is required");
+  if (auth.tenantId === null || !isUuid(auth.tenantId)) throw new HttpError(403, "no_tenant", "The token does not belong to a tenant");
   return { tenantId: auth.tenantId.toLowerCase(), userId: auth.userId };
 }
 
-/** The guard above as an async hook: Fastify awaits the promise, and a thrown error becomes the answer. */
 export type RequestHook = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
-export const tenantUserHook: RequestHook = (request) =>
-  Promise.resolve().then(() => {
-    requireTenantUser(request);
-  });
+/**
+ * `authenticate` and the money guard as one onRequest hook: anyone else is turned away before the body is even
+ * parsed, so a caller without the role learns nothing about what the body should hold.
+ */
+export function authenticateTenantUser(options: AuthOptions): RequestHook {
+  const verify = authenticate(options);
+  return async (request, reply) => {
+    await verify(request, reply);
+    tenantUserOf(request.auth);
+  };
+}

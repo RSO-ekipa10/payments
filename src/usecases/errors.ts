@@ -44,8 +44,9 @@ export class Conflict extends UseCaseError {
 export const TENANT_NOT_READY_RETRY_SECONDS = 5;
 
 /**
- * Something the request needs is missing right now (a tenant without its schema yet, a dependency whose circuit is
- * open). The caller asks again after `retryAfterSeconds`; the web layer answers 503 with Retry-After.
+ * Something the request needs is missing right now: a tenant without its schema yet, or a service that is down. The
+ * adapters' own errors (PaymentProviderUnavailable below) say only what failed; a use case decides whether the request
+ * becomes this one. The caller asks again after `retryAfterSeconds`; the web layer answers 503 with Retry-After.
  */
 export class Unavailable extends UseCaseError {
   constructor(
@@ -65,11 +66,57 @@ export class TenantNotReady extends Unavailable {
   }
 }
 
+/** Trading answered 409: too few credits. The withdrawal is stored as rejected, so the answer names it. */
+export class InsufficientCredits extends Conflict {
+  constructor(readonly withdrawalId: string) {
+    super("insufficient_credits", "The user has too few credits for this withdrawal");
+  }
+}
+
+/** How long a caller waits after the circuit to trading was found open. */
+export const TRADING_RETRY_AFTER_SECONDS = 10;
+
+/** The circuit to trading was open before anything was sent, so nothing was debited; the withdrawal is stored as rejected. */
+export class TradingUnavailable extends Unavailable {
+  constructor(readonly withdrawalId: string) {
+    super("trading_unavailable", "Trading cannot be reached right now and nothing was debited; try again shortly", TRADING_RETRY_AFTER_SECONDS);
+  }
+}
+
 /** A consumed event that can never be handled (a wrong type, data the contract does not allow): it is dropped. */
 export class UnprocessableEvent extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "UnprocessableEvent";
+  }
+}
+
+/** The provider cannot be used now: no answer, too slow, 429, 5xx, an answer the contract does not know, an open circuit. */
+export class PaymentProviderUnavailable extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "PaymentProviderUnavailable";
+  }
+}
+
+/** The provider refused the call with a 4xx: the call (or the API key) is wrong, so the same call fails again. */
+export class PaymentProviderRejected extends Error {
+  constructor(
+    readonly status: number,
+    /** The problem's `code`, when the provider sent one. */
+    readonly code: string | null,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
+/** 409 idempotency_key_reused: the key, a deposit or withdrawal id, came before with another body. */
+export class PaymentProviderKeyReused extends PaymentProviderRejected {
+  constructor(message: string, options?: ErrorOptions) {
+    super(409, "idempotency_key_reused", message, options);
   }
 }
 

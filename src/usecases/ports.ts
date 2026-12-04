@@ -151,6 +151,92 @@ export interface EventPublisher {
  */
 export type ConsumedEventHandler = (event: ReceivedEvent) => Promise<void>;
 
+// The payment provider (its contract: payment-provider/contracts/README.md). It keeps everything in memory, so a session
+// or payout it once made can be unknown later; the getters answer null then.
+
+export type CheckoutSessionStatus = "open" | "completed" | "declined" | "expired";
+export type PayoutStatus = "pending" | "paid" | "failed";
+
+export interface ProviderCheckoutSession {
+  id: string;
+  /** The buyer's payment page. */
+  url: string;
+  status: CheckoutSessionStatus;
+  amount: number;
+  /** When the provider lets an open session run out; null when it did not say or said nonsense. */
+  expiresAt: Date | null;
+  /** What payments sent along, back unchanged. */
+  metadata: Readonly<Record<string, string>>;
+}
+
+export interface ProviderPayout {
+  id: string;
+  status: PayoutStatus;
+  amount: number;
+  destination: string;
+  metadata: Readonly<Record<string, string>>;
+  /** Set only for a failed payout, e.g. "declined" from the provider's test mode. */
+  failureReason: string | null;
+}
+
+export interface CreateCheckoutSessionInput {
+  /** The Idempotency-Key as well: a repeat after a lost answer gets the same session. */
+  depositId: string;
+  tenantId: string;
+  amount: number;
+  /** From the configuration only: the provider redirects the buyer there, so a URL from a request would be an open redirect. */
+  successUrl: string;
+  cancelUrl: string;
+}
+
+export interface CreatePayoutInput {
+  /** The Idempotency-Key as well: a repeat can never pay twice. */
+  withdrawalId: string;
+  tenantId: string;
+  /** The payout's destination: the user id stands in for bank details. */
+  userId: string;
+  amount: number;
+}
+
+/**
+ * Throws PaymentProviderUnavailable for anything that may pass later, PaymentProviderRejected for a 4xx (repeating
+ * the call does not help), and its subclass PaymentProviderKeyReused when the Idempotency-Key came with another body.
+ */
+export interface PaymentProvider {
+  createCheckoutSession(input: CreateCheckoutSessionInput): Promise<ProviderCheckoutSession>;
+  getCheckoutSession(id: string): Promise<ProviderCheckoutSession | null>;
+  createPayout(input: CreatePayoutInput): Promise<ProviderPayout>;
+  /** Null for a payout the provider no longer knows: it is lost and counts as failed. */
+  getPayout(id: string): Promise<ProviderPayout | null>;
+}
+
+// Trading's debit (contracts/trading-debit.openapi.yaml, a proposal), idempotent by withdrawal id: payments repeats it
+// until trading answers for good.
+
+export interface DebitRequest {
+  /** Also the debit's idempotency key. */
+  withdrawalId: string;
+  tenantId: string;
+  userId: string;
+  amount: number;
+  /** Ties trading's log lines of the call to ours; not part of the debit. */
+  correlationId?: string;
+}
+
+/**
+ * - debited: the credits are taken, by this call or an earlier one with the same withdrawal id.
+ * - insufficient: too few credits; final.
+ * - circuit_open: nothing was sent, since the circuit to trading was open already.
+ * - unknown: the call may have reached trading, but no final answer came back (timeout, 5xx, a refused token, an
+ *   answer the contract does not know); the debit is repeated with the same withdrawal id later.
+ */
+export type DebitOutcome = { kind: "debited" } | { kind: "insufficient" } | { kind: "circuit_open" } | { kind: "unknown"; reason: string };
+
+/** Never throws: every failure is one of the outcomes. */
+export interface Trading {
+  debit(request: DebitRequest): Promise<DebitOutcome>;
+}
+
 /** Settings that change while the service runs (ADR-037), read anew each time they are needed. */
 export interface RuntimeSettings {
   /** Payments declines new payouts itself, to show the refund path of the saga. */
@@ -168,4 +254,18 @@ export interface UseCaseDeps {
   clock: Clock;
   ids: IdGenerator;
   logger: Logger;
+}
+
+/** Where the payment page sends the buyer back: settings, never anything from a request. */
+export interface CheckoutUrls {
+  successUrl: string;
+  cancelUrl: string;
+}
+
+/** What the money use cases and the background jobs need on top. */
+export interface PaymentsDeps extends UseCaseDeps {
+  provider: PaymentProvider;
+  trading: Trading;
+  settings: RuntimeSettings;
+  checkout: CheckoutUrls;
 }

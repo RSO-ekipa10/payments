@@ -1,0 +1,260 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PaymentProviderUnavailable } from "../../src/usecases/errors.js";
+import { responseErrors } from "../support/contracts.js";
+import { TENANT_A, TENANT_B, createHarness } from "../support/harness.js";
+import type { TokenOptions } from "../support/tokens.js";
+
+type Harness = Awaited<ReturnType<typeof createHarness>>;
+let h: Harness;
+beforeEach(async () => {
+  h = await createHarness();
+});
+afterEach(async () => {
+  await h.app.close();
+});
+
+const PROBLEM = "application/problem+json";
+const trader: TokenOptions = { sub: "user-1", roles: ["trader"], organization: [TENANT_A] };
+
+interface Call {
+  /** null: no Authorization header. */
+  token?: TokenOptions | null;
+  /** null: no Idempotency-Key header. */
+  key?: string | null;
+  /** Sent as JSON. */
+  body?: unknown;
+  /** Sent as it is, instead of `body`. */
+  raw?: string;
+}
+
+async function post(url: string, call: Call = {}) {
+  const headers: Record<string, string> = { "content-type": "application/json", ...(call.token === null ? {} : await h.bearer(call.token ?? trader)) };
+  if (call.key !== null) headers["idempotency-key"] = call.key ?? "deposit-key-1";
+  const response = await h.app.inject({ method: "POST", url, headers, payload: call.raw ?? JSON.stringify(call.body ?? { amount: 2500 }) });
+  return { status: response.statusCode, headers: response.headers, body: response.json<Record<string, any>>() };
+}
+
+async function get(url: string, token: TokenOptions | null = trader) {
+  const response = await h.app.inject({ method: "GET", url, headers: token === null ? {} : await h.bearer(token) });
+  return { status: response.statusCode, headers: response.headers, body: response.json<Record<string, any>>() };
+}
+
+describe("POST /v1/deposits", () => {
+  it("starts a deposit: 201, its status link and the payment page, in the contract's shape", async () => {
+    const response = await post("/v1/deposits");
+
+    expect(response.status).toBe(201);
+    expect(response.headers["location"]).toBe(`/v1/deposits/${response.body["id"]}`);
+    expect(response.body).toMatchObject({ userId: "user-1", amount: 2500, status: "pending", failureReason: null, completedAt: null });
+    expect(response.body["checkoutUrl"]).toBe(h.provider.sessions()[0]?.url);
+    expect(Object.keys(response.body).sort()).toEqual(["amount", "checkoutUrl", "completedAt", "createdAt", "expiresAt", "failureReason", "id", "status", "updatedAt", "userId"]);
+    expect(responseErrors("/v1/deposits", "post", 201, response.body)).toEqual([]);
+  });
+
+  it("answers a repeat with 200 and the same deposit, and the key with another body with 409", async () => {
+    const first = await post("/v1/deposits");
+
+    const repeat = await post("/v1/deposits");
+    const other = await post("/v1/deposits", { body: { amount: 2501 } });
+
+    expect(repeat.status).toBe(200);
+    expect(repeat.headers["location"]).toBeUndefined();
+    expect(repeat.body["id"]).toBe(first.body["id"]);
+    expect(responseErrors("/v1/deposits", "post", 200, repeat.body)).toEqual([]);
+    expect(other.status).toBe(409);
+    expect(other.headers["content-type"]).toContain(PROBLEM);
+    expect(other.body).toMatchObject({ status: 409, code: "idempotency_key_reused" });
+    expect(responseErrors("/v1/deposits", "post", 409, other.body)).toEqual([]);
+  });
+
+  it("lets a tenant admin deposit too", async () => {
+    expect((await post("/v1/deposits", { token: { ...trader, roles: ["tenant-admin"] } })).status).toBe(201);
+  });
+
+  it.each([
+    ["an amount as text", { body: { amount: "2500" } }, "amount"],
+    ["a fraction", { body: { amount: 12.5 } }, "amount"],
+    ["no amount", { body: {} }, "amount"],
+    ["a field more", { body: { amount: 2500, currency: "EUR" } }, "currency"],
+    ["a list", { body: [2500] }, "body"],
+    ["no Idempotency-Key", { key: null }, "Idempotency-Key"],
+    ["an Idempotency-Key with a space", { key: "two words" }, "Idempotency-Key"],
+  ])("answers 400 naming the field for %s, and stores nothing", async (_case, call: Call, field) => {
+    const response = await post("/v1/deposits", call);
+
+    expect(response.status).toBe(400);
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.body).toMatchObject({ code: "validation_failed", errors: [expect.objectContaining({ field })] });
+    expect(responseErrors("/v1/deposits", "post", 400, response.body)).toEqual([]);
+    expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toEqual([]);
+  });
+
+  it("answers 400 for a body that is no JSON and for an empty one", async () => {
+    expect((await post("/v1/deposits", { raw: "{amount: 1" })).status).toBe(400);
+    expect((await post("/v1/deposits", { raw: "" })).status).toBe(400);
+  });
+
+  it("answers 401 without a token, and 403 without the role or a tenant, before it reads the body", async () => {
+    const broken = { raw: "{not json" };
+    const unauthenticated = await post("/v1/deposits", { ...broken, token: null });
+    const viewer = await post("/v1/deposits", { ...broken, token: { ...trader, roles: [] } });
+    // The trader role exists only inside an organization (token contract v2); this one's alias is no tenant id.
+    const homeless = await post("/v1/deposits", { ...broken, token: { ...trader, organization: ["acme"] } });
+
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.headers["www-authenticate"]).toBe("Bearer");
+    expect(viewer.body).toMatchObject({ status: 403, code: "forbidden" });
+    expect(homeless.body).toMatchObject({ status: 403, code: "no_tenant" });
+    for (const response of [unauthenticated, viewer, homeless]) expect(responseErrors("/v1/deposits", "post", response.status, response.body)).toEqual([]);
+  });
+
+  it("takes the tenant from the token alone: a trader of tenant B deposits in tenant B", async () => {
+    const response = await post("/v1/deposits", { token: { ...trader, organization: [TENANT_B] } });
+
+    expect(response.status).toBe(201);
+    expect(h.store.snapshot().tenants.get(TENANT_B)?.deposits.map((deposit) => deposit.id)).toEqual([response.body["id"]]);
+    expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toEqual([]);
+  });
+
+  it("answers 503 tenant_not_ready with Retry-After for a tenant whose schema is not made yet", async () => {
+    const response = await post("/v1/deposits", { token: { ...trader, organization: ["018f3c1e-7a00-7000-8000-0000000000cc"] } });
+
+    expect(response.status).toBe(503);
+    expect(response.headers["retry-after"]).toBe("5");
+    expect(response.body).toMatchObject({ code: "tenant_not_ready" });
+  });
+
+  it("answers 503 provider_unavailable with Retry-After while the provider is down, and the deposit waits without a link", async () => {
+    h.provider.failNext(new PaymentProviderUnavailable("down"));
+
+    const response = await post("/v1/deposits");
+
+    expect(response.status).toBe(503);
+    expect(response.headers["retry-after"]).toBe("10");
+    expect(response.body).toMatchObject({ code: "provider_unavailable" });
+    expect(responseErrors("/v1/deposits", "post", 503, response.body)).toEqual([]);
+    expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toEqual([expect.objectContaining({ status: "pending", checkoutUrl: null })]);
+  });
+});
+
+describe("GET /v1/deposits/{id}", () => {
+  it("shows the caller's own deposit as it is now", async () => {
+    const created = await post("/v1/deposits");
+
+    const response = await get(`/v1/deposits/${String(created.body["id"]).toUpperCase()}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(created.body);
+    expect(responseErrors("/v1/deposits/{id}", "get", 200, response.body)).toEqual([]);
+  });
+
+  it("answers 404 for another user's or tenant's deposit and an unknown id, and 400 for an id that is none", async () => {
+    const id = String((await post("/v1/deposits")).body["id"]);
+
+    const answers = [
+      await get(`/v1/deposits/${id}`, { ...trader, sub: "user-2" }),
+      await get(`/v1/deposits/${id}`, { ...trader, organization: [TENANT_B] }),
+      await get("/v1/deposits/018f3c1e-7a00-7000-8000-000000000404"),
+    ];
+    const badId = await get("/v1/deposits/12345");
+
+    for (const response of answers) {
+      expect(response.body).toMatchObject({ status: 404, code: "deposit_not_found" });
+      expect(responseErrors("/v1/deposits/{id}", "get", 404, response.body)).toEqual([]);
+    }
+    expect(badId.body).toMatchObject({ status: 400, errors: [{ field: "id", message: "must be a UUID" }] });
+  });
+
+  it("answers 401 without a token", async () => {
+    expect((await get("/v1/deposits/018f3c1e-7a00-7000-8000-000000000404", null)).status).toBe(401);
+  });
+});
+
+describe("POST /v1/withdrawals", () => {
+  const withdraw = (call: Call = {}) => post("/v1/withdrawals", { key: "withdrawal-key-1", body: { amount: 300 }, ...call });
+  const stored = (tenantId = TENANT_A) => h.store.snapshot().tenants.get(tenantId)?.withdrawals ?? [];
+
+  it("accepts it once trading debited: 202, its status link, in the contract's shape", async () => {
+    const response = await withdraw();
+
+    expect(response.status).toBe(202);
+    expect(response.headers["location"]).toBe(`/v1/withdrawals/${response.body["id"]}`);
+    expect(response.body).toMatchObject({ userId: "user-1", amount: 300, status: "debited", reason: null, completedAt: null });
+    expect(Object.keys(response.body).sort()).toEqual(["amount", "completedAt", "createdAt", "id", "reason", "status", "updatedAt", "userId"]);
+    expect(responseErrors("/v1/withdrawals", "post", 202, response.body)).toEqual([]);
+  });
+
+  it("accepts it as requested when trading's answer did not come", async () => {
+    h.trading.answerNext({ kind: "unknown", reason: "lost" });
+    const response = await withdraw();
+    expect(response.status).toBe(202);
+    expect(response.body["status"]).toBe("requested");
+  });
+
+  it("answers 409 insufficient_credits that names the stored withdrawal and links to it", async () => {
+    h.trading.setCredits(TENANT_A, "user-1", 10);
+
+    const response = await withdraw();
+
+    const [withdrawal] = stored();
+    expect(response.status).toBe(409);
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.body).toMatchObject({ code: "insufficient_credits", withdrawalId: withdrawal?.id });
+    expect(response.headers["location"]).toBe(`/v1/withdrawals/${withdrawal?.id}`);
+    expect(responseErrors("/v1/withdrawals", "post", 409, response.body)).toEqual([]);
+    expect((await get(`/v1/withdrawals/${withdrawal?.id}`)).body).toMatchObject({ status: "rejected", reason: "insufficient_credits" });
+  });
+
+  it("answers 503 trading_unavailable with Retry-After when trading's circuit is open, naming the stored withdrawal", async () => {
+    h.trading.answerNext({ kind: "circuit_open" });
+
+    const response = await withdraw();
+
+    expect(response.status).toBe(503);
+    expect(response.headers["retry-after"]).toBe("10");
+    expect(response.body).toMatchObject({ code: "trading_unavailable", withdrawalId: stored()[0]?.id });
+    expect(responseErrors("/v1/withdrawals", "post", 503, response.body)).toEqual([]);
+  });
+
+  it("answers a repeat with 202 while the saga runs, with 200 once it has ended, and the key with another body with 409", async () => {
+    const first = await withdraw();
+    const running = await withdraw();
+    await h.store.tenantTransaction(TENANT_A, async (repos) => {
+      const current = await repos.withdrawals.get(String(first.body["id"]));
+      if (current) await repos.withdrawals.save({ ...current, status: "paid_out", completedAt: h.clock.now() });
+    });
+    const ended = await withdraw();
+    const other = await withdraw({ body: { amount: 301 } });
+
+    expect([running.status, running.body["id"]]).toEqual([202, first.body["id"]]);
+    expect([ended.status, ended.body["status"]]).toEqual([200, "paid_out"]);
+    expect(responseErrors("/v1/withdrawals", "post", 200, ended.body)).toEqual([]);
+    expect(other.body).toMatchObject({ status: 409, code: "idempotency_key_reused" });
+    expect(other.body).not.toHaveProperty("withdrawalId");
+    expect(h.trading.requests).toHaveLength(1);
+  });
+
+  it("answers 400 for a bad amount or key, and 401 or 403 before it reads the body", async () => {
+    expect((await withdraw({ body: { amount: -5 } })).body).toMatchObject({ status: 400, errors: [expect.objectContaining({ field: "amount" })] });
+    expect((await withdraw({ key: null })).body).toMatchObject({ status: 400, errors: [{ field: "Idempotency-Key", message: "is required" }] });
+    expect((await withdraw({ token: null, raw: "{" })).status).toBe(401);
+    expect((await withdraw({ token: { ...trader, roles: ["platform-admin"] }, raw: "{" })).status).toBe(403);
+    expect(h.trading.requests).toEqual([]);
+  });
+});
+
+describe("GET /v1/withdrawals/{id}", () => {
+  it("shows the caller's own withdrawal, and nobody else's", async () => {
+    const created = await post("/v1/withdrawals", { key: "w-1", body: { amount: 300 } });
+    const id = String(created.body["id"]);
+
+    const own = await get(`/v1/withdrawals/${id}`);
+    const others = [await get(`/v1/withdrawals/${id}`, { ...trader, sub: "user-2" }), await get(`/v1/withdrawals/${id}`, { ...trader, organization: [TENANT_B] })];
+
+    expect(own.status).toBe(200);
+    expect(own.body).toEqual(created.body);
+    expect(responseErrors("/v1/withdrawals/{id}", "get", 200, own.body)).toEqual([]);
+    for (const response of others) expect(response.body).toMatchObject({ status: 404, code: "withdrawal_not_found" });
+    expect((await get("/v1/withdrawals/not-a-uuid")).status).toBe(400);
+  });
+});

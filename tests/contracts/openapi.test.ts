@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { AMOUNT_MAX, AMOUNT_MIN } from "../../src/domain/amount.js";
+import { DEPOSIT_FAILURE_REASONS, DEPOSIT_STATUSES } from "../../src/domain/deposit.js";
+import { WITHDRAWAL_FAILURE_REASONS, WITHDRAWAL_REJECT_REASONS, WITHDRAWAL_STATUSES } from "../../src/domain/withdrawal.js";
+import { openapi } from "../support/contracts.js";
+import { createHarness } from "../support/harness.js";
+
+interface Operation {
+  security?: unknown[];
+  parameters?: { $ref?: string }[];
+  responses: Record<string, { $ref?: string; content?: Record<string, unknown> }>;
+}
+
+const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
+const operations = Object.entries(openapi["paths"] as Record<string, Record<string, Operation>>).flatMap(([path, item]) =>
+  Object.entries(item)
+    .filter(([method]) => METHODS.has(method))
+    .map(([method, operation]) => ({ route: `${method.toUpperCase()} ${path}`, operation })),
+);
+const schema = (name: string) => openapi["components"].schemas[name];
+const sorted = (values: Iterable<string>) => [...values].sort();
+
+describe("contracts/openapi.yaml", () => {
+  it("documents exactly the routes the service registers", async () => {
+    const h = await createHarness();
+    const registered = h.app.registeredRoutes.map((route) => `${route.method} ${route.url.replace(/:(\w+)/g, "{$1}")}`);
+    await h.app.close();
+
+    expect(sorted(registered)).toEqual(sorted(operations.map(({ route }) => route)));
+  });
+
+  it("leaves only the health probes and the provider's webhook without a bearer token", () => {
+    const open = operations.filter(({ operation }) => Array.isArray(operation.security) && operation.security.length === 0).map(({ route }) => route);
+    expect(sorted(open)).toEqual(["GET /health/live", "GET /health/ready", "GET /health/startup", "POST /v1/webhooks/payment-provider"]);
+  });
+
+  it("answers every error with problem details", () => {
+    for (const { route, operation } of operations) {
+      for (const [status, declared] of Object.entries(operation.responses).filter(([code]) => Number(code) >= 400)) {
+        const response = declared.$ref ? openapi["components"].responses[declared.$ref.split("/").at(-1) ?? ""] : declared;
+        expect(Object.keys(response.content ?? {}), `${route} ${status}`).toEqual(["application/problem+json"]);
+      }
+    }
+  });
+
+  it("needs an Idempotency-Key on both money POSTs", () => {
+    for (const route of ["POST /v1/deposits", "POST /v1/withdrawals"]) {
+      const operation = operations.find((candidate) => candidate.route === route)?.operation;
+      expect(operation?.parameters?.map((parameter) => parameter.$ref), route).toContain("#/components/parameters/IdempotencyKey");
+    }
+  });
+
+  it("knows the same states, reasons and amount bounds as the domain", () => {
+    expect(sorted(schema("Deposit").properties.status.enum)).toEqual(sorted(DEPOSIT_STATUSES));
+    expect(sorted(schema("Deposit").properties.failureReason.enum.filter(Boolean))).toEqual(sorted(DEPOSIT_FAILURE_REASONS));
+    expect(sorted(schema("Withdrawal").properties.status.enum)).toEqual(sorted(WITHDRAWAL_STATUSES));
+    expect(sorted(schema("Withdrawal").properties.reason.enum.filter(Boolean))).toEqual(sorted([...WITHDRAWAL_REJECT_REASONS, ...WITHDRAWAL_FAILURE_REASONS]));
+    expect(schema("Amount")).toMatchObject({ type: "integer", minimum: AMOUNT_MIN, maximum: AMOUNT_MAX });
+  });
+});

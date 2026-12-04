@@ -42,10 +42,12 @@ jobs:
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
       azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
       sha: ${{ inputs.sha }}
-      # The token issuer depends on the public host; the pipeline fills it in for the prod values.
+      # The token issuer and the buyer's return pages depend on the public host; the pipeline fills them in for prod.
       public-host: ${{ vars.PUBLIC_HOST }}
       host-values: |
         env.AUTH_ISSUER=https://{host}/realms/chance
+        env.DEPOSIT_SUCCESS_URL=https://{host}/deposits/success
+        env.DEPOSIT_CANCEL_URL=https://{host}/deposits/cancelled
     secrets:
       # Named secrets only, no "inherit".
       dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}

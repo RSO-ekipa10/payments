@@ -4,11 +4,14 @@ replicaCount: 1
 env:
   APP_ENV: production
   LOG_LEVEL: info
-  # The issuer is the identity provider's public address as the browser sees it (https://<public host>/realms/chance),
-  # set by the deploy pipeline from the organization variable PUBLIC_HOST (host-values in the repository's ci-cd.yml);
-  # leave it empty here. Without it a deploy stops at start with "AUTH_ISSUER is required" instead of rejecting every
-  # token (another "iss" is a 401).
+  # Addresses as the browser sees them, built by the deploy pipeline from the organization variable PUBLIC_HOST
+  # (host-values in the repository's ci-cd.yml), so leave them empty here: the token issuer
+  # (https://<public host>/realms/chance) and the pages the payment page sends the buyer back to
+  # (https://<public host>/deposits/success and /deposits/cancelled). Without them a deploy stops at start with
+  # "... is required" instead of rejecting every token (another "iss" is a 401) or sending buyers to localhost.
   AUTH_ISSUER: ""
+  DEPOSIT_SUCCESS_URL: ""
+  DEPOSIT_CANCEL_URL: ""
 
 resources:
   requests:
