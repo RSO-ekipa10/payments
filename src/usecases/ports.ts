@@ -210,6 +210,33 @@ export interface PaymentProvider {
   getPayout(id: string): Promise<ProviderPayout | null>;
 }
 
+// Trading's debit (contracts/trading-debit.openapi.yaml, a proposal), idempotent by withdrawal id: payments repeats it
+// until trading answers for good.
+
+export interface DebitRequest {
+  /** Also the debit's idempotency key. */
+  withdrawalId: string;
+  tenantId: string;
+  userId: string;
+  amount: number;
+  /** Ties trading's log lines of the call to ours; not part of the debit. */
+  correlationId?: string;
+}
+
+/**
+ * - debited: the credits are taken, by this call or an earlier one with the same withdrawal id.
+ * - insufficient: too few credits; final.
+ * - circuit_open: nothing was sent, since the circuit to trading was open already.
+ * - unknown: the call may have reached trading, but no final answer came back (timeout, 5xx, a refused token, an
+ *   answer the contract does not know); the debit is repeated with the same withdrawal id later.
+ */
+export type DebitOutcome = { kind: "debited" } | { kind: "insufficient" } | { kind: "circuit_open" } | { kind: "unknown"; reason: string };
+
+/** Never throws: every failure is one of the outcomes. */
+export interface Trading {
+  debit(request: DebitRequest): Promise<DebitOutcome>;
+}
+
 /** Settings that change while the service runs (ADR-037), read anew each time they are needed. */
 export interface RuntimeSettings {
   /** Payments declines new payouts itself, to show the refund path of the saga. */

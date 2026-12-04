@@ -17,6 +17,18 @@ export interface ProviderConfig {
   webhookSecret: string;
 }
 
+/**
+ * Trading's debit and the service token it needs: trading's base URL, and the client "payments" at the realm's token
+ * endpoint. Null only in a local run, which uses an in-memory trading.
+ */
+export interface TradingConfig {
+  baseUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  /** A Secret. */
+  clientSecret: string;
+}
+
 /** Where the payment page sends the buyer back. Settings only: a request never chooses them. */
 export interface CheckoutConfig {
   successUrl: string;
@@ -43,6 +55,7 @@ export interface Config {
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
   provider: ProviderConfig | null;
+  trading: TradingConfig | null;
   checkout: CheckoutConfig;
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
@@ -155,6 +168,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const { PROVIDER_API_KEY: apiKey, WEBHOOK_SECRET: webhookSecret } = providerSecrets;
   const provider = providerUrl !== null && apiKey !== undefined && webhookSecret !== undefined ? { baseUrl: providerUrl, apiKey, webhookSecret } : null;
 
+  // Trading's address and the token for it come as a set too; the client id has a default, the secret has none.
+  const tradingUrl = url("TRADING_BASE_URL", ["http:", "https:"], required("TRADING_BASE_URL", "the base URL of trading, for the debit of a withdrawal"));
+  const tokenUrl = url("KEYCLOAK_TOKEN_URL", ["http:", "https:"], required("KEYCLOAK_TOKEN_URL", "the realm's token endpoint, for the service token payments sends to trading"));
+  const clientSecret = text("KEYCLOAK_CLIENT_SECRET");
+  const tradingSet = ["TRADING_BASE_URL", "KEYCLOAK_TOKEN_URL"].filter((name) => text(name) !== undefined);
+  if (tradingSet.length === 1) problems.push(`TRADING_BASE_URL and KEYCLOAK_TOKEN_URL go together, but only ${tradingSet[0]} is set`);
+  if (tradingSet.length > 0 && clientSecret === undefined) problems.push("KEYCLOAK_CLIENT_SECRET is required with KEYCLOAK_TOKEN_URL");
+  if (tradingSet.length === 0 && clientSecret !== undefined) problems.push("KEYCLOAK_CLIENT_SECRET is set but KEYCLOAK_TOKEN_URL is not");
+  const trading =
+    tradingUrl !== null && tokenUrl !== null && clientSecret !== undefined
+      ? { baseUrl: tradingUrl, tokenUrl, clientId: text("KEYCLOAK_CLIENT_ID") ?? "payments", clientSecret }
+      : null;
+
   // What a local run may leave out falls back to the local stand-ins above.
   const orLocal = (name: string, local: string, hint: string): string => required(name, hint) ?? local;
   const httpUrlOrLocal = (name: string, local: string, hint: string): string => url(name, ["http:", "https:"], orLocal(name, local, hint)) ?? local;
@@ -189,6 +215,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     natsUrl,
     provider,
+    trading,
     checkout,
     auth,
     localTenantIds: localTenantIds.map((id) => id.toLowerCase()),

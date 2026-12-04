@@ -41,6 +41,14 @@ export class UnexpectedStatus extends Error {
   }
 }
 
+/** A 401 to a cached token (revoked, or the identity provider restarted with new keys): worth one more try with a new one. */
+export class StaleToken extends UnexpectedStatus {
+  constructor() {
+    super(401, "invalid_token", "the cached token was refused");
+    this.name = "StaleToken";
+  }
+}
+
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The parsed JSON, or null for text that is none. */
@@ -54,7 +62,7 @@ export function parseJson(text: string): unknown {
 
 /** The same call may well pass a moment later: the network failed, an attempt timed out, the other side is busy or down. */
 export function mayPassSoon(error: unknown): boolean {
-  if (error instanceof TaskCancelledError) return true;
+  if (error instanceof TaskCancelledError || error instanceof StaleToken) return true;
   if (error instanceof UnexpectedStatus) return error.status === 429 || error.status >= 500;
   // fetch: a TypeError when the network fails; AbortError or TimeoutError when its signal fires.
   return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
@@ -63,6 +71,9 @@ export function mayPassSoon(error: unknown): boolean {
 /** The other side cannot be used right now, whatever is asked of it. */
 export const isOutage = (error: unknown): boolean => mayPassSoon(error) || error instanceof BrokenCircuitError;
 
+// A stale token says nothing about the other side's health, so it is retried without counting toward the circuit.
+const countsAgainstCircuit = (error: unknown): boolean => mayPassSoon(error) && !(error instanceof StaleToken);
+
 export function resiliencePolicy(settings: ResilienceSettings) {
   // The retry is outermost, so every attempt passes the breaker and has a timeout of its own.
   return wrap(
@@ -70,7 +81,7 @@ export function resiliencePolicy(settings: ResilienceSettings) {
       maxAttempts: Math.max(0, (settings.attempts ?? 3) - 1),
       backoff: new ExponentialBackoff({ initialDelay: settings.retryInitialMs ?? 250, maxDelay: settings.retryMaxMs ?? 2000 }),
     }),
-    circuitBreaker(handleWhen(mayPassSoon), {
+    circuitBreaker(handleWhen(countsAgainstCircuit), {
       halfOpenAfter: settings.breakerOpenMs ?? 10_000,
       breaker: new ConsecutiveBreaker(settings.breakerAfter ?? 5),
     }),
