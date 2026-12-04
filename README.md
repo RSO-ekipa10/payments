@@ -29,20 +29,46 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 | `POST /v1/webhooks/payment-provider` | The provider's events, without a user token: the `Provider-Signature` must hold; the object is then read back from the provider and its state settles the deposit or withdrawal |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
 
-- `POST` needs an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer `200`
-  with what the first call made; the same key with another body is `409`. The deposit is committed before the
-  provider is asked, and the provider gets the deposit id as its own Idempotency-Key, so a retry never makes a second
-  payment. When the provider cannot be reached, the answer is `503` with `Retry-After` and the deposit waits; the
-  same key finishes it. The payment page sends the buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, which
-  are settings, never anything a request names.
-- A withdrawal is committed as `requested` before trading is asked to debit it (`POST /v1/internal/debits` of the
-  proposal `contracts/trading-debit.openapi.yaml`, idempotent by withdrawal id, with the service token of the Keycloak
-  client `payments`). Debited: `202`. Too few credits: the withdrawal is `rejected` and the answer `409`
-  `insufficient_credits`. Trading's circuit open before anything was sent: `rejected` as well, `503`
-  `trading_unavailable` with `Retry-After`. Both rejections name the stored withdrawal (`withdrawalId`, `Location`).
-- No final answer from trading (a timeout, a lost answer, `5xx`): the withdrawal stays `requested`, the answer is
-  `202`, and the debit is repeated with the same withdrawal id until trading answers. A repeated request answers `202`
-  while the saga runs and `200` once it has ended.
+- Both `POST`s need an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer
+  with what the first call made, as it is now; the same key with another body is `409` `idempotency_key_reused`.
+- `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
+  reached: the deposit then waits, and the same key finishes it. The payment page sends the buyer back to
+  `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
+- `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
+  answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when trading's circuit
+  was open. A rejection names the stored withdrawal (`withdrawalId`, `Location`). A repeat answers `202` while the
+  saga runs and `200` once it has ended.
+
+## Flows
+
+**Deposit (FL-B):** `pending` -> `succeeded`, or `failed` with a reason.
+- The buyer pays on the provider's page. The provider then posts a thin, signed webhook, and payments reads the
+  session back: the state it reads decides, never the event's type.
+- If that webhook is lost, a background job reads the session back itself. It looks after 1, 2, 5 and 10 minutes,
+  then every 20, and just after the session's own end when that comes first.
+- A completed session always wins. Declined or expired fails the deposit, and so does a session the provider no
+  longer knows. An open session keeps it pending, whatever payments' own clock says.
+- A deposit whose request never reached the provider gets its session from the job (same Idempotency-Key). If it
+  still has none after 30 minutes, it fails with `provider_unavailable`: the buyer never had a link.
+
+**Withdrawal (FL-C, a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
+withdrawal id) -> `paid_out`.
+- `rejected`: trading answered too few credits, or its circuit was open before anything was sent.
+- `debited` -> `failed` -> `refunded`: the payout fails, `WithdrawalFailed` asks trading for the credits back, and
+  trading's `WithdrawalRefunded` ends the saga.
+- A job repeats debits that got no final answer.
+- A second job sends the payouts: the withdrawal id is the provider's Idempotency-Key and the user id the payout's
+  destination (no bank data). It reads each payout back until the provider settles it.
+- A payout whose create may have reached the provider is never given up, only retried, with an error line after many
+  tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails.
+
+Every job claims its rows under a short lease (`FOR UPDATE SKIP LOCKED`), calls out with no transaction open, and
+stores the result only if nothing else got there first, so replicas never act twice.
+
+**Failing payouts on purpose.** The runtime key `forcePayoutFailure` (ADR-037) makes payments decline a new payout
+itself, before the provider hears of it (reason `forced`), to show the compensation on demand. It never applies to a
+withdrawal whose payout may already exist. The provider's own `declinePayouts` test mode is a second, independent
+way.
 
 ## Events
 
@@ -52,11 +78,35 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 |---|---|---|
 | publishes | `DepositSucceeded`, `DepositFailed`, `WithdrawalSucceeded`, `WithdrawalFailed` | `PAYMENTS`, subject `chance.payments.<Event>.<tenantId>` |
 | consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
+| consumes | `WithdrawalRefunded`: the failed withdrawal becomes `refunded` | `TRADING`, subject `chance.trading.WithdrawalRefunded.<tenantId>` |
+
+The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) are
+proposals to trading's owner; until trading has them, payments is tested against a fake trading that does exactly
+what they say.
 
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
 the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
+| `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak (timeout, retries with backoff and jitter, circuit breaker), the runtime file's watcher, in-memory stores and fakes |
+| `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
+| `src/main.ts` | The composition root |
+| `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
+| `contracts` | OpenAPI, AsyncAPI and the two proposals; contract tests hold the code to them |
+| `helm`, `Dockerfile`, `compose.yaml`, `.github` | Delivery and the local run |
+| `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |
+
+The migrations run at start under an advisory lock: the shared ones once, then the tenant ones in every schema the
+registry lists, so no tenant's schema falls behind. A new tenant's schema is made and migrated in the transaction that
+records its `TenantCreated` in the inbox. One function picks a tenant's schema (`tenant-scope.ts`); until a tenant
+has one, its requests answer `503` with `Retry-After`.
 
 ## Configuration
 
@@ -82,6 +132,7 @@ then keeps data in memory and logs events.
 | `RUNTIME_CONFIG_POLL_MS` | no | How often the runtime file is read besides the watch (10000; 1000 to 3600000) |
 | `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.forcePayoutFailure` of the chart, never an environment variable |
 | `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
+| `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
@@ -103,11 +154,26 @@ npm ci
 npm run lint
 npm run typecheck
 npm test                      # unit and web tests; npm test -- --coverage for the 80 % gate
-npm run test:integration      # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, tenant schemas
+npm run test:integration      # PostgreSQL 18 and NATS in Testcontainers (needs Docker): migrations, stores, consumers, relay, races
 npm run build && APP_ENV=local npm start   # without DATABASE_URL everything stays in memory
 docker build -t payments .
+docker compose up -d --build  # PostgreSQL, NATS, the mock provider (from ../payment-provider) and payments
 helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/values-prod.yaml | kubeconform -strict
 ```
+
+**Run it end to end** (needs `../payment-provider` checked out beside this repository):
+
+```bash
+AUTH_JWKS_URL=http://host.docker.internal:8099/ docker compose up -d --build
+npm run e2e:local
+```
+
+The script stands in for the identity provider (it serves the key set on port 8099 and signs the tokens), for tenants
+(`TenantCreated`), for the buyer (the pay button) and for trading (`WithdrawalRefunded`; the debit is the in-memory
+trading). It walks through a deposit, a withdrawal that is paid out, and a withdrawal that fails because the script
+switches `forcePayoutFailure` on in `local-runtime/runtime.json` with no restart, followed by its refund. It prints
+each step and ends with `END TO END OK`, or exit code 1 at the first step that goes wrong. The flag is switched off
+again at the end.
 
 ## Delivery
 

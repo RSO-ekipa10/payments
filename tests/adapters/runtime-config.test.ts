@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RuntimeConfig, parseRuntimeConfig } from "../../src/adapters/config/runtime-config.js";
 import type { RuntimeConfigOptions } from "../../src/adapters/config/runtime-config.js";
 import { LOG_LEVELS } from "../../src/config.js";
+import { eventually } from "../support/eventually.js";
 import { RecordingLogger } from "../support/harness.js";
 
 const STARTUP = { forcePayoutFailure: false, logLevel: "info" };
@@ -63,15 +64,6 @@ describe("RuntimeConfig", () => {
   }
 
   const values = (runtime: RuntimeConfig) => ({ forcePayoutFailure: runtime.forcePayoutFailure(), logLevel: runtime.logLevel() });
-
-  /** Polls the condition until it holds; fails after `ms`. */
-  async function eventually(condition: () => boolean, ms = 3000): Promise<void> {
-    const deadline = Date.now() + ms;
-    while (!condition()) {
-      if (Date.now() > deadline) throw new Error("the condition did not come true in time");
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  }
 
   it("keeps the startup values and watches nothing without a file path", async () => {
     const { config: runtime } = watcher({ filePath: null });

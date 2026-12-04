@@ -1,0 +1,84 @@
+# payments with what it needs on one machine: PostgreSQL 18, NATS with JetStream, and the mock payment provider built
+# from the folder beside this one (../payment-provider).
+#   docker compose up -d --build
+#   curl http://localhost:8080/health/ready
+# Tokens are always verified, so AUTH_JWKS_URL has to reach a key set: by default a Keycloak on the host at port 8081;
+# the end-to-end script serves its own (README, "Run it end to end"). Trading is not here: without TRADING_BASE_URL and
+# KEYCLOAK_TOKEN_URL, APP_ENV=local answers the debit with an in-memory trading. Tenants come as TenantCreated over
+# NATS, or from LOCAL_TENANT_IDS=<uuid>,<uuid> at start.
+# Every password, key and secret below is a local value for this file only.
+name: chance-payments
+
+services:
+  postgres:
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments -d payments"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nats:
+    image: nats:2.15.2-alpine
+    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats-data:/data
+
+  payment-provider:
+    build: ../payment-provider
+    environment:
+      APP_ENV: local
+      PORT: "8080"
+      PROVIDER_API_KEY: local-provider-api-key
+      WEBHOOK_SECRET: local-provider-webhook-secret
+      WEBHOOK_URL: http://payments:8080/v1/webhooks/payment-provider
+      # Where the buyer's browser finds the payment page.
+      PUBLIC_BASE_URL: http://localhost:8082
+    ports:
+      - "127.0.0.1:8082:8080"
+
+  payments:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+      payment-provider:
+        condition: service_started
+    environment:
+      APP_ENV: local
+      PORT: "8080"
+      DATABASE_URL: postgres://payments:payments@postgres:5432/payments
+      NATS_URL: nats://nats:4222
+      PROVIDER_BASE_URL: http://payment-provider:8080
+      PROVIDER_API_KEY: local-provider-api-key
+      WEBHOOK_SECRET: local-provider-webhook-secret
+      DEPOSIT_SUCCESS_URL: http://localhost:5173/deposits/success
+      DEPOSIT_CANCEL_URL: http://localhost:5173/deposits/cancelled
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://host.docker.internal:8081/realms/chance/protocol/openid-connect/certs}
+      LOCAL_TENANT_IDS: ${LOCAL_TENANT_IDS:-}
+      # The runtime keys (ADR-037) of this run: edit ./local-runtime/runtime.json, e.g. {"forcePayoutFailure": true}.
+      RUNTIME_CONFIG_DIR: /etc/payments/runtime
+      RUNTIME_CONFIG_POLL_MS: "2000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./local-runtime:/etc/payments/runtime:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  postgres-data:
+  nats-data:

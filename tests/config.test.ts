@@ -42,6 +42,7 @@ describe("loadConfig", () => {
       runtimeConfigDir: null,
       runtimeConfigPollMs: 10_000,
       outboxPollMs: 300,
+      jobPollMs: 1000,
       streamMaxAgeDays: 30,
       natsUrl: production.NATS_URL,
       provider: { baseUrl: production.PROVIDER_BASE_URL, apiKey: production.PROVIDER_API_KEY, webhookSecret: production.WEBHOOK_SECRET },
@@ -116,6 +117,8 @@ describe("loadConfig", () => {
   it.each([
     ["OUTBOX_POLL_MS", "49"],
     ["OUTBOX_POLL_MS", "60001"],
+    ["JOB_POLL_MS", "49"],
+    ["JOB_POLL_MS", "60001"],
     ["STREAM_MAX_AGE_DAYS", "0"],
     ["STREAM_MAX_AGE_DAYS", "366"],
   ])("refuses %s=%s", (name, value) => {

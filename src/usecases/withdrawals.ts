@@ -33,23 +33,38 @@ async function earlierWithdrawal(repos: TenantRepositories, caller: TenantCaller
 }
 
 /**
- * What trading's answer to the request's own debit makes of a requested withdrawal. The request still owes its
- * caller an answer, so an open circuit (nothing sent) rejects it, to be asked again; without a final answer the
- * withdrawal stays requested and the job repeats the debit.
+ * What trading's answer makes of a requested withdrawal. Without a final answer it stays requested and the job repeats
+ * the debit. An open circuit (nothing sent) depends on who asked: the request still owes its caller an answer and
+ * rejects the withdrawal, to be asked again; the job promised nobody anything and only tries later.
  */
-function afterDebit(withdrawal: Withdrawal, outcome: DebitOutcome, now: Date): Withdrawal {
+function afterDebit(withdrawal: Withdrawal, outcome: DebitOutcome, from: "request" | "job", now: Date): Withdrawal {
+  const later = (error: string): Withdrawal =>
+    recordDebitAttempt(withdrawal, { at: addMs(now, backoffMs(withdrawal.debitAttempts, DEBIT_RETRY_BASE_MS, DEBIT_RETRY_MAX_MS)), error }, now);
   switch (outcome.kind) {
     case "debited":
       return markDebited(withdrawal, now);
     case "insufficient":
       return rejectWithdrawal(withdrawal, "insufficient_credits", now);
     case "circuit_open":
-      return rejectWithdrawal(withdrawal, "trading_unavailable", now);
-    case "unknown": {
-      const retryAt = addMs(now, backoffMs(withdrawal.debitAttempts, DEBIT_RETRY_BASE_MS, DEBIT_RETRY_MAX_MS));
-      return recordDebitAttempt(withdrawal, { at: retryAt, error: outcome.reason }, now);
-    }
+      return from === "request" ? rejectWithdrawal(withdrawal, "trading_unavailable", now) : later("the circuit to trading is open");
+    case "unknown":
+      return later(outcome.reason);
   }
+}
+
+/**
+ * Stores trading's answer on the withdrawal, read again under a lock. One that left requested meanwhile (the request
+ * and the job can both have asked) keeps what the other stored.
+ */
+export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, withdrawal: Withdrawal, outcome: DebitOutcome, from: "request" | "job"): Promise<Withdrawal> {
+  return deps.store.tenantTransaction(withdrawal.tenantId, async (repos) => {
+    const current = await repos.withdrawals.get(withdrawal.id, { forUpdate: true });
+    if (current === null) throw new Error(`The withdrawal ${withdrawal.id} is gone`);
+    if (current.status !== "requested") return current;
+    const next = guardDomain(() => afterDebit(current, outcome, from, deps.clock.now()));
+    await repos.withdrawals.save(next);
+    return next;
+  });
 }
 
 /**
@@ -83,16 +98,7 @@ export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller
 
   const { id, tenantId, userId } = stored.withdrawal;
   const outcome = await deps.trading.debit({ withdrawalId: id, tenantId, userId, amount, correlationId: caller.correlationId });
-
-  const withdrawal = await deps.store.tenantTransaction(tenantId, async (repos) => {
-    const current = await repos.withdrawals.get(id, { forUpdate: true });
-    if (current === null) throw new Error(`The withdrawal ${id} is gone`);
-    // The debit job got there first: what it stored stands.
-    if (current.status !== "requested") return current;
-    const next = guardDomain(() => afterDebit(current, outcome, deps.clock.now()));
-    await repos.withdrawals.save(next);
-    return next;
-  });
+  const withdrawal = await storeDebitOutcome(deps, stored.withdrawal, outcome, "request");
   if (withdrawal.status === "rejected") throw rejectionOf(withdrawal);
   return { withdrawal, created: true };
 }
