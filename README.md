@@ -44,6 +44,37 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   `202`, and the debit is repeated with the same withdrawal id until trading answers. A repeated request answers `202`
   while the saga runs and `200` once it has ended.
 
+## Flows
+
+**Deposit (FL-B):** `pending` -> `succeeded`, or `failed` with a reason.
+- The buyer pays on the provider's page. The provider then posts a thin, signed webhook, and payments reads the
+  session back: the state it reads decides, never the event's type.
+- If that webhook is lost, a background job reads the session back itself. It looks after 1, 2, 5 and 10 minutes,
+  then every 20, and just after the session's own end when that comes first.
+- A completed session always wins. Declined or expired fails the deposit, and so does a session the provider no
+  longer knows. An open session keeps it pending, whatever payments' own clock says.
+- A deposit whose request never reached the provider gets its session from the job (same Idempotency-Key). If it
+  still has none after 30 minutes, it fails with `provider_unavailable`: the buyer never had a link.
+
+**Withdrawal (FL-C, a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
+withdrawal id) -> `paid_out`.
+- `rejected`: trading answered too few credits, or its circuit was open before anything was sent.
+- `debited` -> `failed` -> `refunded`: the payout fails, `WithdrawalFailed` asks trading for the credits back, and
+  trading's `WithdrawalRefunded` ends the saga.
+- A job repeats debits that got no final answer.
+- A second job sends the payouts: the withdrawal id is the provider's Idempotency-Key and the user id the payout's
+  destination (no bank data). It reads each payout back until the provider settles it.
+- A payout whose create may have reached the provider is never given up, only retried, with an error line after many
+  tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails.
+
+Every job claims its rows under a short lease (`FOR UPDATE SKIP LOCKED`), calls out with no transaction open, and
+stores the result only if nothing else got there first, so replicas never act twice.
+
+**Failing payouts on purpose.** The runtime key `forcePayoutFailure` (ADR-037) makes payments decline a new payout
+itself, before the provider hears of it (reason `forced`), to show the compensation on demand. It never applies to a
+withdrawal whose payout may already exist. The provider's own `declinePayouts` test mode is a second, independent
+way.
+
 ## Events
 
 The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
@@ -52,6 +83,11 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 |---|---|---|
 | publishes | `DepositSucceeded`, `DepositFailed`, `WithdrawalSucceeded`, `WithdrawalFailed` | `PAYMENTS`, subject `chance.payments.<Event>.<tenantId>` |
 | consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
+| consumes | `WithdrawalRefunded`: the failed withdrawal becomes `refunded` | `TRADING`, subject `chance.trading.WithdrawalRefunded.<tenantId>` |
+
+The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) are
+proposals to trading's owner; until trading has them, payments is tested against a fake trading that does exactly
+what they say.
 
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
