@@ -1,5 +1,6 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHUTDOWN_TIMEOUT_MS, createShutdown } from "../src/shutdown.js";
+import { SHUTDOWN_TIMEOUT_MS, createShutdown, registerShutdownSignals } from "../src/shutdown.js";
 import type { ShutdownSteps } from "../src/shutdown.js";
 import { RecordingLogger, createHarness } from "./support/harness.js";
 
@@ -189,5 +190,20 @@ describe("graceful shutdown", () => {
     expect(exit).toHaveBeenCalledWith(1);
     expect(logger.lines.at(-1)).toMatchObject({ level: "error", message: "Shutdown failed", fields: { err: failure } });
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("registerShutdownSignals", () => {
+  it("listens to SIGTERM and SIGINT and stays registered, so a second signal cannot end the process half-way", () => {
+    const signals = new EventEmitter();
+    const shutdown = vi.fn(() => Promise.resolve());
+    registerShutdownSignals(signals, shutdown);
+
+    signals.emit("SIGTERM");
+    signals.emit("SIGTERM");
+    signals.emit("SIGINT");
+
+    expect(shutdown.mock.calls).toEqual([["SIGTERM"], ["SIGTERM"], ["SIGINT"]]);
+    expect([signals.listenerCount("SIGTERM"), signals.listenerCount("SIGINT")]).toEqual([1, 1]);
   });
 });

@@ -35,6 +35,20 @@ describe("health probes", () => {
     expect(draining.body).toMatchObject({ code: "shutting_down", status: 503 });
     expect((await call("/health/ready")).status).toBe(200);
   });
+
+  it("is not ready when the database does not answer, but stays alive", async () => {
+    const ping = h.store.ping.bind(h.store);
+    h.store.ping = () => Promise.reject(new Error("connection refused"));
+    try {
+      const ready = await call("/health/ready");
+      expect(ready.status).toBe(503);
+      expect(ready.body).toMatchObject({ code: "not_ready" });
+      expect(JSON.stringify(ready.body)).not.toContain("connection refused");
+      expect((await call("/health/live")).status).toBe(200);
+    } finally {
+      h.store.ping = ping;
+    }
+  });
 });
 
 describe("requests", () => {

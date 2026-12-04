@@ -71,3 +71,16 @@ export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): 
     }
   };
 }
+
+/** The part of `process` that delivers signals; an EventEmitter in the tests. */
+export interface SignalSource {
+  on(signal: "SIGTERM" | "SIGINT", listener: () => void): unknown;
+}
+
+/**
+ * Runs the shutdown on SIGTERM and SIGINT. `on`, not `once`: after a `once` listener has run, a second signal finds
+ * none and Node ends the process at once (exit 143), in the middle of the shutdown. The shutdown ignores the repeat.
+ */
+export function registerShutdownSignals(source: SignalSource, shutdown: (signal: string) => Promise<void>): void {
+  for (const signal of ["SIGTERM", "SIGINT"] as const) source.on(signal, () => void shutdown(signal));
+}
