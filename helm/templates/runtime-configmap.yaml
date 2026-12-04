@@ -1,0 +1,11 @@
+# The runtime keys (ADR-037) as runtime.json. The Deployment mounts it as a directory and the service watches it, so a
+# change reaches running Pods without a restart; that is why the Pods' config checksum leaves this ConfigMap out.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "payments.fullname" . }}-runtime
+  labels:
+    {{- include "payments.labels" . | nindent 4 }}
+data:
+  runtime.json: |
+    {{- toPrettyJson .Values.runtime | nindent 4 }}

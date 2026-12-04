@@ -24,3 +24,8 @@ readOnlyRootFilesystem: true
 capabilities:
   drop: ["ALL"]
 {{- end -}}
+
+{{/* Where the runtime ConfigMap is mounted, as a directory. */}}
+{{- define "payments.runtimeDir" -}}
+/etc/payments/runtime
+{{- end -}}

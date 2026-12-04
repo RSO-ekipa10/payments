@@ -64,7 +64,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            # The whole directory, never a subPath: only a directory mount sees the ConfigMap's updates.
+            - name: runtime
+              mountPath: {{ include "payments.runtimeDir" . }}
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi
+        - name: runtime
+          configMap:
+            name: {{ include "payments.fullname" . }}-runtime
