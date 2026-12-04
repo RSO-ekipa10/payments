@@ -66,6 +66,23 @@ export class TenantNotReady extends Unavailable {
   }
 }
 
+/** Trading answered 409: too few credits. The withdrawal is stored as rejected, so the answer names it. */
+export class InsufficientCredits extends Conflict {
+  constructor(readonly withdrawalId: string) {
+    super("insufficient_credits", "The user has too few credits for this withdrawal");
+  }
+}
+
+/** How long a caller waits after the circuit to trading was found open. */
+export const TRADING_RETRY_AFTER_SECONDS = 10;
+
+/** The circuit to trading was open before anything was sent, so nothing was debited; the withdrawal is stored as rejected. */
+export class TradingUnavailable extends Unavailable {
+  constructor(readonly withdrawalId: string) {
+    super("trading_unavailable", "Trading cannot be reached right now and nothing was debited; try again shortly", TRADING_RETRY_AFTER_SECONDS);
+  }
+}
+
 /** A consumed event that can never be handled (a wrong type, data the contract does not allow): it is dropped. */
 export class UnprocessableEvent extends Error {
   constructor(message: string, options?: ErrorOptions) {

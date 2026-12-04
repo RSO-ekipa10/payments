@@ -2,6 +2,7 @@ import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
 import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js";
+import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { createLogger } from "../../src/logger.js";
@@ -77,11 +78,12 @@ export function createCore() {
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
   const provider = new FakePaymentProvider({ now: () => clock.now() });
+  const trading = new FakeTrading();
   const settings = new TestSettings();
-  const deps: PaymentsDeps = { store, clock, ids, logger, provider, settings, checkout: CHECKOUT };
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, checkout: CHECKOUT };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
-  return { store, clock, ids, logger, provider, settings, deps, publisher };
+  return { store, clock, ids, logger, provider, trading, settings, deps, publisher };
 }
 
 /** Gives the tenants their schema, as their TenantCreated would. */

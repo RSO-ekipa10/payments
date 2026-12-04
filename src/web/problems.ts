@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Unavailable, UseCaseError } from "../usecases/errors.js";
+import { InsufficientCredits, TradingUnavailable, Unavailable, UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
 // RFC 9457 problem details. Use-case errors become HTTP answers here and nowhere else.
@@ -27,6 +27,8 @@ export interface Problem {
   instance: string;
   code: string;
   errors?: FieldError[];
+  /** The stored withdrawal a rejection is about. */
+  withdrawalId?: string;
 }
 
 const STATUS_BY_KIND: Record<UseCaseErrorKind, number> = {
@@ -86,10 +88,15 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       return send(reply, problem(request, error.status, error.code, error.message), error.headers);
     }
     if (error instanceof UseCaseError) {
-      const status = STATUS_BY_KIND[error.kind];
+      const body = problem(request, STATUS_BY_KIND[error.kind], error.code, error.message, error.fields.length ? [...error.fields] : undefined);
       // A 503 tells the caller when to come back.
       const headers: Record<string, string> = error instanceof Unavailable ? { "retry-after": String(error.retryAfterSeconds) } : {};
-      return send(reply, problem(request, status, error.code, error.message, error.fields.length ? [...error.fields] : undefined), headers);
+      // A rejected withdrawal exists: the answer names it and links to it.
+      if (error instanceof InsufficientCredits || error instanceof TradingUnavailable) {
+        body.withdrawalId = error.withdrawalId;
+        headers["location"] = `/v1/withdrawals/${error.withdrawalId}`;
+      }
+      return send(reply, body, headers);
     }
     if ("validation" in error && error.validation) {
       const errors = validationErrors(error);

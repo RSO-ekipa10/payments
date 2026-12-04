@@ -1,5 +1,6 @@
 import { isUuid } from "../domain/consumed-events.js";
 import type { Deposit } from "../domain/deposit.js";
+import type { Withdrawal } from "../domain/withdrawal.js";
 import { ValidationFailed } from "../usecases/errors.js";
 
 // The routes' answers as JSON schemas (contracts/openapi.yaml has the same shapes; tests/support/contracts checks them),
@@ -21,6 +22,8 @@ export const problemSchema = {
     instance: { type: "string" },
     code: { type: "string" },
     errors: { type: "array", items: fieldError },
+    // A rejected withdrawal is stored: its 409 or 503 names it.
+    withdrawalId: { type: "string" },
   },
 } as const;
 
@@ -45,6 +48,20 @@ const depositSchema = {
   },
 } as const;
 
+const withdrawalSchema = {
+  type: "object",
+  properties: {
+    id: text,
+    userId: text,
+    amount: { type: "integer" },
+    status: text,
+    reason: textOrNull,
+    createdAt: text,
+    updatedAt: text,
+    completedAt: textOrNull,
+  },
+} as const;
+
 export const schemas = {
   health: {
     response: {
@@ -53,6 +70,7 @@ export const schemas = {
     },
   },
   deposit: { response: { 200: depositSchema, 201: depositSchema, ...errorResponses } },
+  withdrawal: { response: { 200: withdrawalSchema, 202: withdrawalSchema, ...errorResponses } },
 } as const;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -88,4 +106,16 @@ export const depositView = (deposit: Deposit) => ({
   createdAt: deposit.createdAt.toISOString(),
   updatedAt: deposit.updatedAt.toISOString(),
   completedAt: isoOrNull(deposit.completedAt),
+});
+
+/** A withdrawal as the API shows it: no tenant, no key or digest, nothing of the jobs' bookkeeping or the provider's. */
+export const withdrawalView = (withdrawal: Withdrawal) => ({
+  id: withdrawal.id,
+  userId: withdrawal.userId,
+  amount: withdrawal.amount,
+  status: withdrawal.status,
+  reason: withdrawal.reason,
+  createdAt: withdrawal.createdAt.toISOString(),
+  updatedAt: withdrawal.updatedAt.toISOString(),
+  completedAt: isoOrNull(withdrawal.completedAt),
 });

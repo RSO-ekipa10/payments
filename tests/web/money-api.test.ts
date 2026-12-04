@@ -169,3 +169,92 @@ describe("GET /v1/deposits/{id}", () => {
     expect((await get("/v1/deposits/018f3c1e-7a00-7000-8000-000000000404", null)).status).toBe(401);
   });
 });
+
+describe("POST /v1/withdrawals", () => {
+  const withdraw = (call: Call = {}) => post("/v1/withdrawals", { key: "withdrawal-key-1", body: { amount: 300 }, ...call });
+  const stored = (tenantId = TENANT_A) => h.store.snapshot().tenants.get(tenantId)?.withdrawals ?? [];
+
+  it("accepts it once trading debited: 202, its status link, in the contract's shape", async () => {
+    const response = await withdraw();
+
+    expect(response.status).toBe(202);
+    expect(response.headers["location"]).toBe(`/v1/withdrawals/${response.body["id"]}`);
+    expect(response.body).toMatchObject({ userId: "user-1", amount: 300, status: "debited", reason: null, completedAt: null });
+    expect(Object.keys(response.body).sort()).toEqual(["amount", "completedAt", "createdAt", "id", "reason", "status", "updatedAt", "userId"]);
+    expect(responseErrors("/v1/withdrawals", "post", 202, response.body)).toEqual([]);
+  });
+
+  it("accepts it as requested when trading's answer did not come", async () => {
+    h.trading.answerNext({ kind: "unknown", reason: "lost" });
+    const response = await withdraw();
+    expect(response.status).toBe(202);
+    expect(response.body["status"]).toBe("requested");
+  });
+
+  it("answers 409 insufficient_credits that names the stored withdrawal and links to it", async () => {
+    h.trading.setCredits(TENANT_A, "user-1", 10);
+
+    const response = await withdraw();
+
+    const [withdrawal] = stored();
+    expect(response.status).toBe(409);
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.body).toMatchObject({ code: "insufficient_credits", withdrawalId: withdrawal?.id });
+    expect(response.headers["location"]).toBe(`/v1/withdrawals/${withdrawal?.id}`);
+    expect(responseErrors("/v1/withdrawals", "post", 409, response.body)).toEqual([]);
+    expect((await get(`/v1/withdrawals/${withdrawal?.id}`)).body).toMatchObject({ status: "rejected", reason: "insufficient_credits" });
+  });
+
+  it("answers 503 trading_unavailable with Retry-After when trading's circuit is open, naming the stored withdrawal", async () => {
+    h.trading.answerNext({ kind: "circuit_open" });
+
+    const response = await withdraw();
+
+    expect(response.status).toBe(503);
+    expect(response.headers["retry-after"]).toBe("10");
+    expect(response.body).toMatchObject({ code: "trading_unavailable", withdrawalId: stored()[0]?.id });
+    expect(responseErrors("/v1/withdrawals", "post", 503, response.body)).toEqual([]);
+  });
+
+  it("answers a repeat with 202 while the saga runs, with 200 once it has ended, and the key with another body with 409", async () => {
+    const first = await withdraw();
+    const running = await withdraw();
+    await h.store.tenantTransaction(TENANT_A, async (repos) => {
+      const current = await repos.withdrawals.get(String(first.body["id"]));
+      if (current) await repos.withdrawals.save({ ...current, status: "paid_out", completedAt: h.clock.now() });
+    });
+    const ended = await withdraw();
+    const other = await withdraw({ body: { amount: 301 } });
+
+    expect([running.status, running.body["id"]]).toEqual([202, first.body["id"]]);
+    expect([ended.status, ended.body["status"]]).toEqual([200, "paid_out"]);
+    expect(responseErrors("/v1/withdrawals", "post", 200, ended.body)).toEqual([]);
+    expect(other.body).toMatchObject({ status: 409, code: "idempotency_key_reused" });
+    expect(other.body).not.toHaveProperty("withdrawalId");
+    expect(h.trading.requests).toHaveLength(1);
+  });
+
+  it("answers 400 for a bad amount or key, and 401 or 403 before it reads the body", async () => {
+    expect((await withdraw({ body: { amount: -5 } })).body).toMatchObject({ status: 400, errors: [expect.objectContaining({ field: "amount" })] });
+    expect((await withdraw({ key: null })).body).toMatchObject({ status: 400, errors: [{ field: "Idempotency-Key", message: "is required" }] });
+    expect((await withdraw({ token: null, raw: "{" })).status).toBe(401);
+    expect((await withdraw({ token: { ...trader, roles: ["platform-admin"] }, raw: "{" })).status).toBe(403);
+    expect(h.trading.requests).toEqual([]);
+  });
+});
+
+describe("GET /v1/withdrawals/{id}", () => {
+  it("shows the caller's own withdrawal, and nobody else's", async () => {
+    const created = await post("/v1/withdrawals", { key: "w-1", body: { amount: 300 } });
+    const id = String(created.body["id"]);
+
+    const own = await get(`/v1/withdrawals/${id}`);
+    const others = [await get(`/v1/withdrawals/${id}`, { ...trader, sub: "user-2" }), await get(`/v1/withdrawals/${id}`, { ...trader, organization: [TENANT_B] })];
+
+    expect(own.status).toBe(200);
+    expect(own.body).toEqual(created.body);
+    expect(responseErrors("/v1/withdrawals/{id}", "get", 200, own.body)).toEqual([]);
+    for (const response of others) expect(response.body).toMatchObject({ status: 404, code: "withdrawal_not_found" });
+    expect((await get("/v1/withdrawals/not-a-uuid")).status).toBe(400);
+  });
+});

@@ -265,6 +265,7 @@ export interface CheckoutUrls {
 /** What the money use cases and the background jobs need on top. */
 export interface PaymentsDeps extends UseCaseDeps {
   provider: PaymentProvider;
+  trading: Trading;
   settings: RuntimeSettings;
   checkout: CheckoutUrls;
 }

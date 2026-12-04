@@ -1,0 +1,104 @@
+import { parseAmount } from "../domain/amount.js";
+import { isUuid } from "../domain/consumed-events.js";
+import { markDebited, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../domain/withdrawal.js";
+import type { Withdrawal } from "../domain/withdrawal.js";
+import { Conflict, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
+import type { DebitOutcome, PaymentsDeps, TenantRepositories, UseCaseDeps } from "./ports.js";
+import { addMs, backoffMs, checkIdempotencyKey, requestHash } from "./support.js";
+import type { TenantCaller } from "./support.js";
+
+/** The debit job leaves a fresh withdrawal alone this long: the request that stored it is still asking trading. */
+export const DEBIT_GRACE_MS = 30_000;
+/** Waits between debits without a final answer: 2 s, doubling up to a minute. */
+export const DEBIT_RETRY_BASE_MS = 2000;
+export const DEBIT_RETRY_MAX_MS = 60_000;
+
+export interface WithdrawalResult {
+  withdrawal: Withdrawal;
+  /** False when the call repeated an earlier one: same user, same Idempotency-Key, same body. */
+  created: boolean;
+}
+
+/** The 409 or 503 a rejected withdrawal answers with, the first time and on every repeat. */
+export const rejectionOf = (withdrawal: Withdrawal): InsufficientCredits | TradingUnavailable =>
+  withdrawal.reason === "trading_unavailable" ? new TradingUnavailable(withdrawal.id) : new InsufficientCredits(withdrawal.id);
+
+async function earlierWithdrawal(repos: TenantRepositories, caller: TenantCaller, key: string, hash: string): Promise<Withdrawal | null> {
+  const earlier = await repos.withdrawals.findByIdempotencyKey(caller.userId, key);
+  if (earlier !== null && earlier.requestHash !== hash) {
+    throw new Conflict("idempotency_key_reused", "The Idempotency-Key was used before with another request body");
+  }
+  return earlier;
+}
+
+/**
+ * What trading's answer to the request's own debit makes of a requested withdrawal. The request still owes its
+ * caller an answer, so an open circuit (nothing sent) rejects it, to be asked again; without a final answer the
+ * withdrawal stays requested and the job repeats the debit.
+ */
+function afterDebit(withdrawal: Withdrawal, outcome: DebitOutcome, now: Date): Withdrawal {
+  switch (outcome.kind) {
+    case "debited":
+      return markDebited(withdrawal, now);
+    case "insufficient":
+      return rejectWithdrawal(withdrawal, "insufficient_credits", now);
+    case "circuit_open":
+      return rejectWithdrawal(withdrawal, "trading_unavailable", now);
+    case "unknown": {
+      const retryAt = addMs(now, backoffMs(withdrawal.debitAttempts, DEBIT_RETRY_BASE_MS, DEBIT_RETRY_MAX_MS));
+      return recordDebitAttempt(withdrawal, { at: retryAt, error: outcome.reason }, now);
+    }
+  }
+}
+
+/**
+ * Requests a withdrawal (FL-C steps 1 to 3): the withdrawal is committed as requested before trading hears of it, then
+ * trading debits the credits (idempotent by the withdrawal id), and its answer is stored in a second transaction.
+ * Debited, or no final answer: the caller follows the status link. Too few credits, or trading's circuit was open: the
+ * stored withdrawal is rejected, and InsufficientCredits or TradingUnavailable names it.
+ */
+export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller, input: { idempotencyKey: unknown; amount: unknown }): Promise<WithdrawalResult> {
+  checkIdempotencyKey(input.idempotencyKey);
+  const key = input.idempotencyKey;
+  const amount = guardDomain(() => parseAmount(input.amount));
+  const hash = requestHash({ amount });
+
+  const stored = await deps.store.tenantTransaction(caller.tenantId, async (repos): Promise<WithdrawalResult> => {
+    const earlier = await earlierWithdrawal(repos, caller, key, hash);
+    if (earlier !== null) return { withdrawal: earlier, created: false };
+    const now = deps.clock.now();
+    const made = newWithdrawal({ id: deps.ids.newId(), tenantId: caller.tenantId, userId: caller.userId, amount, idempotencyKey: key, requestHash: hash, now });
+    const fresh: Withdrawal = { ...made, nextDebitAt: addMs(now, DEBIT_GRACE_MS) };
+    if (await repos.withdrawals.insert(fresh)) return { withdrawal: fresh, created: true };
+    const raced = await earlierWithdrawal(repos, caller, key, hash);
+    if (raced === null) throw new Unavailable("withdrawal_busy", "Another request with this Idempotency-Key is still running, try again", 1);
+    return { withdrawal: raced, created: false };
+  });
+  if (!stored.created) {
+    // A repeat answers with the withdrawal as it is now, a rejected one with its rejection again.
+    if (stored.withdrawal.status === "rejected") throw rejectionOf(stored.withdrawal);
+    return stored;
+  }
+
+  const { id, tenantId, userId } = stored.withdrawal;
+  const outcome = await deps.trading.debit({ withdrawalId: id, tenantId, userId, amount, correlationId: caller.correlationId });
+
+  const withdrawal = await deps.store.tenantTransaction(tenantId, async (repos) => {
+    const current = await repos.withdrawals.get(id, { forUpdate: true });
+    if (current === null) throw new Error(`The withdrawal ${id} is gone`);
+    // The debit job got there first: what it stored stands.
+    if (current.status !== "requested") return current;
+    const next = guardDomain(() => afterDebit(current, outcome, deps.clock.now()));
+    await repos.withdrawals.save(next);
+    return next;
+  });
+  if (withdrawal.status === "rejected") throw rejectionOf(withdrawal);
+  return { withdrawal, created: true };
+}
+
+/** The caller's own withdrawal. Another user's or another tenant's is not found, so the caller cannot tell it exists. */
+export async function getWithdrawal(deps: UseCaseDeps, caller: TenantCaller, id: string): Promise<Withdrawal> {
+  const withdrawal = isUuid(id) ? await deps.store.tenantTransaction(caller.tenantId, (repos) => repos.withdrawals.get(id.toLowerCase())) : null;
+  if (withdrawal === null || withdrawal.userId !== caller.userId) throw new NotFound("withdrawal_not_found", "No such withdrawal");
+  return withdrawal;
+}
