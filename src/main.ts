@@ -1,10 +1,43 @@
+import { join } from "node:path";
 import { createRemoteJWKSet } from "jose";
-import { ConfigError, loadConfig } from "./config.js";
+import type pg from "pg";
+import { RuntimeConfig } from "./adapters/config/runtime-config.js";
+import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
+import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
+import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "./adapters/outbox/relay.js";
+import { runMigrations } from "./adapters/postgres/migrate.js";
+import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { DAY_MS } from "./adapters/retention.js";
+import { randomIds, systemClock } from "./adapters/system.js";
+import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
+import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
-import { createShutdown } from "./shutdown.js";
+import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { TENANT_CREATED_CONSUMER, tenantCreatedHandler } from "./usecases/consumers.js";
+import type { EventPublisher, Logger, Store, UseCaseDeps } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
+
+// The database may come up after the service (a fresh cluster): migrations are tried for about 30 s.
+const MIGRATION_ATTEMPTS = 10;
+const MIGRATION_RETRY_MS = 3000;
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function migrate(pool: pg.Pool, logger: Logger): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await runMigrations(pool, logger);
+      return;
+    } catch (error) {
+      if (attempt >= MIGRATION_ATTEMPTS) throw error;
+      logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
+      await sleep(MIGRATION_RETRY_MS);
+    }
+  }
+}
 
 async function main(): Promise<void> {
   let config;
@@ -20,6 +53,69 @@ async function main(): Promise<void> {
   const logger = createLogger(config.logLevel);
   logger.info({ appEnv: config.appEnv }, "Starting payments");
 
+  // The runtime keys (ADR-037) of the mounted file; the log level applies at once, the force-payout-failure flag is
+  // read through `runtimeConfig` by the code that sends payouts.
+  const runtimeConfig = new RuntimeConfig({
+    filePath: config.runtimeConfigDir === null ? null : join(config.runtimeConfigDir, RUNTIME_CONFIG_FILE_NAME),
+    pollMs: config.runtimeConfigPollMs,
+    startup: { forcePayoutFailure: config.forcePayoutFailure, logLevel: config.logLevel },
+    fromEnv: config.runtimeKeysFromEnv,
+    validLogLevels: LOG_LEVELS,
+    logger,
+    onLogLevel: (level) => {
+      logger.level = level;
+    },
+  });
+  await runtimeConfig.start();
+
+  // Adapters. Without a database (local only) everything stays in memory.
+  let store: Store;
+  let pool: pg.Pool | null = null;
+  if (config.databaseUrl !== null) {
+    pool = createPool(config.databaseUrl, config.databasePoolMax);
+    pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
+    await migrate(pool, logger);
+    store = new PostgresStore(pool, logger);
+  } else {
+    logger.warn({}, "DATABASE_URL is not set: all data stays in memory (APP_ENV=local)");
+    store = new MemoryStore();
+  }
+  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
+
+  // Local only: there is no broker to deliver their TenantCreated.
+  for (const tenantId of config.localTenantIds) {
+    await store.transaction((repositories) => repositories.tenants.provision(tenantId, systemClock.now()));
+    logger.info({ tenantId }, "Provisioned a local tenant");
+  }
+
+  // Published events go through the outbox; the relay publishes them. The stream and the outbox keep them equally long.
+  const retentionMs = config.streamMaxAgeDays * DAY_MS;
+  let publisher: EventPublisher;
+  let nats: NatsEventPublisher | null = null;
+  if (config.natsUrl !== null) {
+    nats = new NatsEventPublisher(config.natsUrl, logger, retentionMs);
+    // Not awaited: the service starts without the broker, and the relay keeps trying.
+    nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
+    publisher = nats;
+  } else {
+    logger.warn({}, "NATS_URL is not set: events are only logged (APP_ENV=local)");
+    publisher = new MemoryEventPublisher(logger);
+  }
+  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, retentionMs });
+
+  // Consumed events. Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
+  const consumer =
+    config.natsUrl === null
+      ? null
+      : new NatsEventConsumer(config.natsUrl, logger, [
+          {
+            stream: CONSUMED_EVENTS.tenantCreated.stream,
+            durable: TENANT_CREATED_CONSUMER,
+            filterSubject: `${CONSUMED_EVENTS.tenantCreated.subjectPrefix}.>`,
+            handler: tenantCreatedHandler(deps),
+          },
+        ]);
+
   // True from the first SIGTERM on; the readiness probe reads it.
   let shuttingDown = false;
 
@@ -32,10 +128,11 @@ async function main(): Promise<void> {
       rolesClaim: config.auth.rolesClaim,
       tenantClaim: config.auth.tenantClaim,
     },
-    // No database yet: readiness depends on the drain alone.
-    health: { ping: () => Promise.resolve(), isDraining: () => shuttingDown },
+    health: { ping: () => store.ping(), isDraining: () => shuttingDown },
   });
   await app.listen({ host: "0.0.0.0", port: config.port });
+  consumer?.start();
+  relay.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
@@ -46,15 +143,21 @@ async function main(): Promise<void> {
       closeServer: async () => {
         await app.close();
       },
-      stopRelay: () => Promise.resolve(),
-      stopJobs: () => Promise.resolve(),
-      closeEvents: () => Promise.resolve(),
-      closeDatabase: () => Promise.resolve(),
+      stopRelay: () => relay.stop(),
+      stopJobs: async () => {
+        runtimeConfig.stop();
+        await consumer?.stop();
+      },
+      closeEvents: async () => {
+        await nats?.close();
+      },
+      closeDatabase: async () => {
+        await pool?.end();
+      },
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );
-  process.once("SIGTERM", () => void shutdown("SIGTERM"));
-  process.once("SIGINT", () => void shutdown("SIGINT"));
+  registerShutdownSignals(process, shutdown);
 }
 
 main().catch((error: unknown) => {

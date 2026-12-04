@@ -27,9 +27,23 @@ env:
   AUTH_ROLES_CLAIM: realm_access.roles
   AUTH_TENANT_CLAIM: organization
   DATABASE_POOL_MAX: "5"
+  OUTBOX_POLL_MS: "300"
+  # How long the PAYMENTS stream keeps a message and the outbox a published row. Keep it the same in every service: a
+  # service deployed later reads the older events from the streams.
+  STREAM_MAX_AGE_DAYS: "30"
+  # The mounted runtime file is also read this often: a ConfigMap update swaps a link, which a watch can miss.
+  RUNTIME_CONFIG_POLL_MS: "10000"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the
   # 10 seconds a close may take it has to fit into terminationGracePeriodSeconds (30 in the Deployment).
   SHUTDOWN_DELAY_MS: "5000"
+
+# Runtime keys (ADR-037), rendered as runtime.json into a second ConfigMap and mounted as a directory (never with
+# subPath, which is never updated). The service reads the file again when it changes, so a change needs no restart:
+#   helm upgrade ... --set runtime.forcePayoutFailure=true
+# forcePayoutFailure: payments declines every new payout itself (reason "forced"), so the withdrawal fails and is refunded.
+runtime:
+  forcePayoutFailure: false
+  logLevel: info
 
 resources:
   requests:

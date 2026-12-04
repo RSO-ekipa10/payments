@@ -28,6 +28,13 @@ describe("loadConfig", () => {
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
+      localTenantIds: [],
+      forcePayoutFailure: false,
+      runtimeKeysFromEnv: [],
+      runtimeConfigDir: null,
+      runtimeConfigPollMs: 10_000,
+      outboxPollMs: 300,
+      streamMaxAgeDays: 30,
       natsUrl: production.NATS_URL,
       auth: { audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       shutdownDelayMs: 5000,
@@ -61,9 +68,45 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, DATABASE_POOL_MAX: "100" })).toEqual(["DATABASE_POOL_MAX must be an integer from 1 to 50"]);
   });
 
+  it.each([
+    ["OUTBOX_POLL_MS", "49"],
+    ["OUTBOX_POLL_MS", "60001"],
+    ["STREAM_MAX_AGE_DAYS", "0"],
+    ["STREAM_MAX_AGE_DAYS", "366"],
+  ])("refuses %s=%s", (name, value) => {
+    expect(problemsOf({ ...production, [name]: value })).toEqual([expect.stringContaining(name)]);
+  });
+
   it("limits the drain delay to what fits the chart's 30 seconds", () => {
     expect(loadConfig({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) }).shutdownDelayMs).toBe(MAX_SHUTDOWN_DELAY_MS);
     expect(problemsOf({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS + 1) })).toEqual([`SHUTDOWN_DELAY_MS must be an integer from 0 to ${MAX_SHUTDOWN_DELAY_MS}`]);
+  });
+
+  it("reads the runtime keys as startup values, and notes which the environment set", () => {
+    expect(loadConfig({ ...production, FORCE_PAYOUT_FAILURE: "true", LOG_LEVEL: "debug" })).toMatchObject({
+      forcePayoutFailure: true,
+      logLevel: "debug",
+      runtimeKeysFromEnv: ["forcePayoutFailure", "logLevel"],
+    });
+    expect(problemsOf({ ...production, FORCE_PAYOUT_FAILURE: "yes" })).toEqual(["FORCE_PAYOUT_FAILURE must be true or false"]);
+  });
+
+  it("reads where the watched file is and how often it is polled", () => {
+    expect(loadConfig({ ...production, RUNTIME_CONFIG_DIR: "/etc/payments/runtime", RUNTIME_CONFIG_POLL_MS: "5000" })).toMatchObject({
+      runtimeConfigDir: "/etc/payments/runtime",
+      runtimeConfigPollMs: 5000,
+    });
+    expect(problemsOf({ ...production, RUNTIME_CONFIG_POLL_MS: "999" })).toEqual([expect.stringContaining("RUNTIME_CONFIG_POLL_MS")]);
+  });
+
+  it("names tenants to provision at start in a local run only, and only as UUIDs", () => {
+    const tenant = "018F3C1E-7A00-7000-8000-0000000000AA";
+    expect(loadConfig({ APP_ENV: "local", LOCAL_TENANT_IDS: ` ${tenant} , ,018f3c1e-7a00-7000-8000-0000000000bb` }).localTenantIds).toEqual([
+      tenant.toLowerCase(),
+      "018f3c1e-7a00-7000-8000-0000000000bb",
+    ]);
+    expect(problemsOf({ ...production, LOCAL_TENANT_IDS: tenant })).toEqual(["LOCAL_TENANT_IDS may only be set with APP_ENV=local"]);
+    expect(problemsOf({ APP_ENV: "local", LOCAL_TENANT_IDS: "acme" })).toEqual([expect.stringContaining("LOCAL_TENANT_IDS must be")]);
   });
 
   it("refuses an APP_ENV that is not lowercase words", () => {

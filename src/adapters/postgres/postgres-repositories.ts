@@ -1,0 +1,160 @@
+import type pg from "pg";
+import { isUuid } from "../../domain/consumed-events.js";
+import type { Deposit } from "../../domain/deposit.js";
+import type { Withdrawal } from "../../domain/withdrawal.js";
+import type { DepositRepository, InboxRepository, Logger, ProviderEventRepository, TenantRegistryRepository, WithdrawalRepository } from "../../usecases/ports.js";
+import { provisionTenantSchema } from "./migrate.js";
+import { Table } from "./table.js";
+
+type Queryable = Pick<pg.Pool, "query">;
+
+// The shared tables always carry "shared."; the tenant tables never name a schema and live under the search path that
+// useTenantSchema (tenant-scope.ts) set for the transaction.
+
+/** Records an id once; false when it was there already. */
+const recordOnce = async (db: Queryable, text: string, values: unknown[]): Promise<boolean> => (await db.query(text, values)).rowCount === 1;
+const removedBefore = async (db: Queryable, text: string, olderThan: Date): Promise<number> => (await db.query(text, [olderThan])).rowCount ?? 0;
+
+export const inboxRepository = (db: Queryable): InboxRepository => ({
+  markProcessed: (consumer, event, at) =>
+    recordOnce(db, "INSERT INTO shared.inbox (consumer, event_id, event_type, processed_at) VALUES ($1, $2, $3, $4) ON CONFLICT (consumer, event_id) DO NOTHING", [
+      consumer,
+      event.id,
+      event.type,
+      at,
+    ]),
+  purgeProcessed: (olderThan) => removedBefore(db, "DELETE FROM shared.inbox WHERE processed_at < $1", olderThan),
+});
+
+export const providerEventRepository = (db: Queryable): ProviderEventRepository => ({
+  markReceived: (event, at) =>
+    recordOnce(db, "INSERT INTO shared.provider_events (event_id, event_type, object_id, received_at) VALUES ($1, $2, $3, $4) ON CONFLICT (event_id) DO NOTHING", [
+      event.id,
+      event.type,
+      event.objectId,
+      at,
+    ]),
+  purgeReceived: (olderThan) => removedBefore(db, "DELETE FROM shared.provider_events WHERE received_at < $1", olderThan),
+});
+
+/** `provision` needs the connection of an open transaction: over the pool each statement would go to another one. */
+export function tenantRegistryRepository(db: Queryable, inTransaction: boolean, logger: Logger): TenantRegistryRepository {
+  return {
+    async list() {
+      const { rows } = await db.query<{ tenant_id: string }>("SELECT tenant_id FROM shared.tenant_registry ORDER BY tenant_id");
+      return rows.map((row) => row.tenant_id);
+    },
+    async exists(tenantId) {
+      if (!isUuid(tenantId)) return false;
+      const { rows } = await db.query("SELECT 1 FROM shared.tenant_registry WHERE tenant_id = $1", [tenantId.toLowerCase()]);
+      return rows.length > 0;
+    },
+    async provision(tenantId, at) {
+      if (!inTransaction) throw new Error("A tenant schema is provisioned inside a transaction only");
+      await provisionTenantSchema(db, tenantId, at, logger);
+    },
+  };
+}
+
+export const DEPOSITS = new Table<Deposit>("deposits", {
+  id: "id",
+  userId: "user_id",
+  amount: "amount",
+  status: "status",
+  idempotencyKey: "idempotency_key",
+  requestHash: "request_hash",
+  providerSessionId: "provider_session_id",
+  checkoutUrl: "checkout_url",
+  failureReason: "failure_reason",
+  expiresAt: "expires_at",
+  checkAttempts: "check_attempts",
+  nextCheckAt: "next_check_at",
+  lastError: "last_error",
+  createdAt: "created_at",
+  updatedAt: "updated_at",
+  completedAt: "completed_at",
+});
+
+export const WITHDRAWALS = new Table<Withdrawal>("withdrawals", {
+  id: "id",
+  userId: "user_id",
+  amount: "amount",
+  status: "status",
+  idempotencyKey: "idempotency_key",
+  requestHash: "request_hash",
+  reason: "reason",
+  providerPayoutId: "provider_payout_id",
+  debitAttempts: "debit_attempts",
+  nextDebitAt: "next_debit_at",
+  payoutAttempts: "payout_attempts",
+  nextPayoutAt: "next_payout_at",
+  payoutRequestedAt: "payout_requested_at",
+  lastError: "last_error",
+  createdAt: "created_at",
+  updatedAt: "updated_at",
+  completedAt: "completed_at",
+});
+
+/** What save() writes; who, how much, the key and the creation never change. */
+const DEPOSIT_CHANGES = ["status", "providerSessionId", "checkoutUrl", "failureReason", "checkAttempts", "nextCheckAt", "lastError", "updatedAt", "completedAt"] as const;
+const WITHDRAWAL_CHANGES = [
+  "status",
+  "reason",
+  "providerPayoutId",
+  "debitAttempts",
+  "nextDebitAt",
+  "payoutAttempts",
+  "nextPayoutAt",
+  "payoutRequestedAt",
+  "lastError",
+  "updatedAt",
+  "completedAt",
+] as const;
+
+/** What deposits and withdrawals share: insert once per user and key, read, save. */
+function rowsOf<T extends Deposit | Withdrawal>(db: Queryable, table: Table<T>, tenantId: string, changeable: readonly (keyof Omit<T, "tenantId">)[]) {
+  const select = `SELECT ${table.columns} FROM ${table.name}`;
+  const many = async (text: string, values: unknown[]): Promise<T[]> => {
+    const { rows } = await db.query<Record<string, unknown>>(text, values);
+    return rows.map((row) => table.toEntity(row, tenantId));
+  };
+  const one = async (text: string, values: unknown[]): Promise<T | null> => (await many(text, values))[0] ?? null;
+  return {
+    select,
+    many,
+    rows: {
+      async insert(entity: T): Promise<boolean> {
+        const { text, values } = table.insert(entity, "user_id, idempotency_key");
+        return (await db.query(text, values)).rowCount === 1;
+      },
+      get(id: string, options?: { forUpdate?: boolean }): Promise<T | null> {
+        // An id that is no UUID names no row; PostgreSQL would answer with an error instead.
+        if (!isUuid(id)) return Promise.resolve(null);
+        return one(`${select} WHERE id = $1${options?.forUpdate ? " FOR UPDATE" : ""}`, [id]);
+      },
+      findByIdempotencyKey: (userId: string, key: string): Promise<T | null> => one(`${select} WHERE user_id = $1 AND idempotency_key = $2`, [userId, key]),
+      async save(entity: T): Promise<void> {
+        const { text, values } = table.update(entity, changeable);
+        if ((await db.query(text, values)).rowCount !== 1) throw new Error(`${table.name} has no row ${entity.id}`);
+      },
+    },
+  };
+}
+
+/** The deposits of the tenant whose schema is on the search path; `tenantId` fills the entities. */
+export function depositRepository(db: Queryable, tenantId: string): DepositRepository {
+  const { select, many, rows } = rowsOf(db, DEPOSITS, tenantId, DEPOSIT_CHANGES);
+  return {
+    ...rows,
+    // SKIP LOCKED: a deposit another instance is looking at is left to it.
+    claimDue: (now, limit) => many(`${select} WHERE status = 'pending' AND next_check_at <= $1 ORDER BY next_check_at, id LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, limit]),
+  };
+}
+
+/** The withdrawals of the tenant whose schema is on the search path. */
+export function withdrawalRepository(db: Queryable, tenantId: string): WithdrawalRepository {
+  const { select, many, rows } = rowsOf(db, WITHDRAWALS, tenantId, WITHDRAWAL_CHANGES);
+  const due = (status: "requested" | "debited", column: "next_debit_at" | "next_payout_at") => (now: Date, limit: number) =>
+    many(`${select} WHERE status = '${status}' AND ${column} <= $1 ORDER BY ${column}, id LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, limit]);
+  return { ...rows, claimDebitDue: due("requested", "next_debit_at"), claimPayoutDue: due("debited", "next_payout_at") };
+}

@@ -1,4 +1,7 @@
 # Dev overrides for a local cluster: more logging, the rest as in values.yaml.
 env:
   APP_ENV: dev
-  LOG_LEVEL: debug
+
+# The log level is a runtime key: set here, it can change while the service runs.
+runtime:
+  logLevel: debug

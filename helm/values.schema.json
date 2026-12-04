@@ -9,6 +9,7 @@
     "service",
     "existingSecret",
     "env",
+    "runtime",
     "resources",
     "probes",
     "networkPolicy",
@@ -66,18 +67,46 @@
     },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret.",
+      "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret. The runtime keys belong in runtime: set here, the environment would win over the watched file and freeze them.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
           "enum": [
             "DATABASE_URL",
-            "PORT"
+            "PORT",
+            "RUNTIME_CONFIG_DIR",
+            "FORCE_PAYOUT_FAILURE"
           ]
         }
       },
       "additionalProperties": {
         "type": "string"
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "Runtime keys (ADR-037), rendered into runtime.json of a ConfigMap that is mounted as a directory and watched.",
+      "additionalProperties": false,
+      "required": [
+        "forcePayoutFailure",
+        "logLevel"
+      ],
+      "properties": {
+        "forcePayoutFailure": {
+          "type": "boolean"
+        },
+        "logLevel": {
+          "type": "string",
+          "enum": [
+            "fatal",
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace",
+            "silent"
+          ]
+        }
       }
     },
     "resources": {

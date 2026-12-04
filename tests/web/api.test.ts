@@ -35,6 +35,20 @@ describe("health probes", () => {
     expect(draining.body).toMatchObject({ code: "shutting_down", status: 503 });
     expect((await call("/health/ready")).status).toBe(200);
   });
+
+  it("is not ready when the database does not answer, but stays alive", async () => {
+    const ping = h.store.ping.bind(h.store);
+    h.store.ping = () => Promise.reject(new Error("connection refused"));
+    try {
+      const ready = await call("/health/ready");
+      expect(ready.status).toBe(503);
+      expect(ready.body).toMatchObject({ code: "not_ready" });
+      expect(JSON.stringify(ready.body)).not.toContain("connection refused");
+      expect((await call("/health/live")).status).toBe(200);
+    } finally {
+      h.store.ping = ping;
+    }
+  });
 });
 
 describe("requests", () => {
@@ -133,6 +147,14 @@ describe("mapping of use-case errors to problems", () => {
     const invalid = await call("/_probe/invalid", token);
     expect(invalid.status).toBe(400);
     expect(invalid.body).toMatchObject({ code: "validation_failed", errors: [{ field: "amount", message: "is required" }] });
+  });
+
+  it("maps a broken rule of the domain to the use-case error a caller can act on", async () => {
+    expect((await call("/_probe/amount?amount=250", token)).body).toEqual({ amount: 250 });
+    for (const amount of ["0", "10.5", "1000001", "abc", ""]) {
+      const refused = await call(`/_probe/amount?amount=${amount}`, token);
+      expect(refused, amount).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field: "amount" }] } });
+    }
   });
 
   it("answers an unexpected error with a 500 that does not say what failed", async () => {

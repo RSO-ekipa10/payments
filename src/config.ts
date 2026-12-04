@@ -1,5 +1,10 @@
 // Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
 // with one message naming every problem; values are never printed (they may hold passwords).
+// The runtime keys (ADR-037: log level, force-payout-failure) are read here as their startup values, defaults then
+// environment; the watcher of RUNTIME_CONFIG_DIR/runtime.json changes them while the service runs.
+
+/** The file in RUNTIME_CONFIG_DIR that holds the runtime keys. */
+export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
 
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
@@ -23,6 +28,23 @@ export interface Config {
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
   auth: AuthConfig;
+  /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
+  localTenantIds: string[];
+  /** Runtime key: payments declines payouts itself (the refund path of the saga). This is its startup value. */
+  forcePayoutFailure: boolean;
+  /** The runtime keys the environment set: they win over the watched file. */
+  runtimeKeysFromEnv: ("forcePayoutFailure" | "logLevel")[];
+  /** The mounted directory of runtime.json; null: no file is watched and the startup values stay. */
+  runtimeConfigDir: string | null;
+  /** The file is also read this often, since a ConfigMap update swaps a link that a watch can miss. */
+  runtimeConfigPollMs: number;
+  /** The relay's pause between two looks at an empty outbox. */
+  outboxPollMs: number;
+  /**
+   * How long the PAYMENTS stream keeps a message, and the outbox a published row; the same in every service, so one
+   * deployed later still reads the older events.
+   */
+  streamMaxAgeDays: number;
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
    * and the endpoints stop sending requests; only then does it close the server, the loops and the pools.
@@ -32,6 +54,8 @@ export interface Config {
 
 /** Longest drain delay: with the 10 seconds a shutdown may take after it, it ends inside the chart's 30 seconds. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -52,6 +76,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const text = (name: string): string | undefined => {
     const value = env[name]?.trim();
     return value ? value : undefined;
+  };
+  const flag = (name: string, fallback: boolean): boolean => {
+    const value = text(name);
+    if (value === undefined) return fallback;
+    if (value === "true" || value === "false") return value === "true";
+    problems.push(`${name} must be true or false`);
+    return fallback;
   };
   const integer = (name: string, fallback: number, min: number, max: number): number => {
     const raw = text(name);
@@ -102,6 +133,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tenantClaim: text("AUTH_TENANT_CLAIM") ?? "organization",
   };
 
+  // A local run has no broker to deliver TenantCreated, so its tenants can be named up front.
+  const localTenantIds = (text("LOCAL_TENANT_IDS") ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+  if (localTenantIds.length > 0 && !isLocal) problems.push("LOCAL_TENANT_IDS may only be set with APP_ENV=local");
+  if (localTenantIds.some((id) => !UUID.test(id))) problems.push("LOCAL_TENANT_IDS must be a comma-separated list of tenant ids (UUIDs)");
+
   const port = integer("PORT", 8080, 1, 65535);
 
   const config: Config = {
@@ -113,6 +152,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     natsUrl,
     auth,
+    localTenantIds: localTenantIds.map((id) => id.toLowerCase()),
+    forcePayoutFailure: flag("FORCE_PAYOUT_FAILURE", false),
+    runtimeKeysFromEnv: [...(text("FORCE_PAYOUT_FAILURE") === undefined ? [] : ["forcePayoutFailure" as const]), ...(text("LOG_LEVEL") === undefined ? [] : ["logLevel" as const])],
+    runtimeConfigDir: text("RUNTIME_CONFIG_DIR") ?? null,
+    runtimeConfigPollMs: integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000),
+    outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
+    streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", 30, 1, 365),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };

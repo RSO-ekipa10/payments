@@ -1,9 +1,12 @@
 import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
+import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
+import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { createLogger } from "../../src/logger.js";
-import type { Logger } from "../../src/usecases/ports.js";
-import { Conflict, NotFound, Unavailable, ValidationFailed } from "../../src/usecases/errors.js";
+import type { Caller, Clock, IdGenerator, Logger, UseCaseDeps } from "../../src/usecases/ports.js";
+import { parseAmount } from "../../src/domain/amount.js";
+import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
 import { authenticate, requireAuth, requireTenantUser } from "../../src/web/auth.js";
 import type { AuthOptions } from "../../src/web/auth.js";
 import { buildApp } from "../../src/web/app.js";
@@ -26,6 +29,48 @@ export class RecordingLogger implements Logger {
 export const TENANT_A = "018f3c1e-7a00-7000-8000-0000000000aa";
 export const TENANT_B = "018f3c1e-7a00-7000-8000-0000000000bb";
 
+/** A clock that moves only when the test says so. */
+export class TestClock implements Clock {
+  constructor(private current = new Date("2026-11-01T10:00:00.000Z")) {}
+
+  now(): Date {
+    return new Date(this.current);
+  }
+
+  advanceMs(ms: number): void {
+    this.current = new Date(this.current.getTime() + ms);
+  }
+}
+
+/** UUIDv7-shaped ids that count up: ...0001, ...0002. */
+export class SequentialIds implements IdGenerator {
+  private last = 0;
+
+  newId(): string {
+    return `018f3c1e-7a00-7000-8000-${String(++this.last).padStart(12, "0")}`;
+  }
+}
+
+/** The caller of a request, with ids that say which one (n). */
+export const caller = (userId = "user-1", n = 1): Caller => ({ userId, correlationId: `corr-${n}`, causationId: `req-${n}` });
+
+/** The store, clock, ids and logger of the use cases, in memory, for tests to look into. */
+export function createCore() {
+  const store = new MemoryStore();
+  const clock = new TestClock();
+  const ids = new SequentialIds();
+  const logger = new RecordingLogger();
+  const deps: UseCaseDeps = { store, clock, ids, logger };
+  // What the relay would publish; tests drain the outbox into it.
+  const publisher = new MemoryEventPublisher();
+  return { store, clock, ids, logger, deps, publisher };
+}
+
+/** Gives the tenants their schema, as their TenantCreated would. */
+export async function provisionTenants(core: ReturnType<typeof createCore>, ...tenantIds: string[]): Promise<void> {
+  for (const tenantId of tenantIds) await core.store.transaction((repositories) => repositories.tenants.provision(tenantId, core.clock.now()));
+}
+
 /**
  * Routes that exist only in tests: they exercise the guards and the error mapping of the web layer before the real
  * routes exist. Registered on the application before it is ready.
@@ -46,6 +91,10 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
   app.get("/_probe/invalid", { onRequest }, () => {
     throw new ValidationFailed([{ field: "amount", message: "is required" }]);
   });
+  // ?amount=... as a string on purpose: the domain refuses anything but a number.
+  app.get<{ Querystring: { amount?: string } }>("/_probe/amount", { onRequest }, (request) => ({
+    amount: guardDomain(() => parseAmount(request.query.amount === undefined ? undefined : Number(request.query.amount))),
+  }));
   app.get("/_probe/boom", { onRequest }, () => {
     throw new Error("something unexpected");
   });
@@ -53,6 +102,8 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
 
 /** The web application with real JWT verification against a local key. */
 export async function createHarness(options: { probes?: boolean } = {}) {
+  const core = createCore();
+  await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
   const logLines: string[] = [];
   // The key resolver can be made to fail like a JWKS download that does not work (see failKeys).
@@ -73,7 +124,7 @@ export async function createHarness(options: { probes?: boolean } = {}) {
   const app = buildApp({
     logger: createLogger("info", sink),
     auth,
-    health: { ping: () => Promise.resolve(), isDraining: () => draining },
+    health: { ping: () => core.store.ping(), isDraining: () => draining },
   });
   if (options.probes) addProbeRoutes(app, auth);
   await app.ready();
@@ -92,5 +143,5 @@ export async function createHarness(options: { probes?: boolean } = {}) {
     draining = value;
   };
 
-  return { app, keys, bearer, logLines, failKeys, setDraining };
+  return { ...core, app, keys, bearer, logLines, failKeys, setDraining };
 }
