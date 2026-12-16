@@ -17,6 +17,7 @@ describe("createDeposit", () => {
     expect(created).toBe(true);
     const [session] = saga.provider.sessions();
     expect(deposit).toMatchObject({ tenantId: TENANT_A, userId: "user-1", amount: 2500, status: "pending", providerSessionId: session?.id, checkoutUrl: session?.url });
+    expect(deposit.correlationId).toBe(tenantCaller().correlationId);
     expect(session?.metadata).toEqual({ tenantId: TENANT_A, depositId: deposit.id });
     expect(saga.deposits()).toEqual([deposit]);
     // The job looks a minute later only if the webhook has not settled it by then.
@@ -37,13 +38,14 @@ describe("createDeposit", () => {
     expect(asked).toEqual({ depositId: deposit.id, tenantId: TENANT_A, amount: 700, ...CHECKOUT });
   });
 
-  it("answers a repeat of the key and body with the same deposit and asks the provider no more", async () => {
+  it("answers a repeat of the key and body with the same deposit, still in the first request's correlation, and asks the provider no more", async () => {
     const saga = await setupSaga();
     const first = await createDeposit(saga.deps, tenantCaller(), { idempotencyKey: "again", amount: 500 });
 
-    const repeat = await createDeposit(saga.deps, tenantCaller(), { idempotencyKey: "again", amount: 500 });
+    const repeat = await createDeposit(saga.deps, tenantCaller("user-1", TENANT_A, 2), { idempotencyKey: "again", amount: 500 });
 
     expect(repeat).toEqual({ deposit: first.deposit, created: false });
+    expect(repeat.deposit.correlationId).toBe(tenantCaller().correlationId);
     expect(saga.provider.calls).toEqual(["createCheckoutSession"]);
   });
 

@@ -11,8 +11,17 @@ const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
 const id = (n: number) => `018f3c1e-7a00-7000-8000-${String(n).padStart(12, "0")}`;
 
 const deposit = (n: number, fields: { userId?: string; key?: string; now?: Date; tenantId?: string } = {}): Deposit =>
-  newDeposit({ id: id(n), tenantId: fields.tenantId ?? TENANT_A, userId: fields.userId ?? "user-1", amount: 500, idempotencyKey: fields.key ?? `key-${n}`, requestHash: "h", now: fields.now ?? NOW });
-const withdrawal = (n: number, now = NOW) => newWithdrawal({ id: id(n), tenantId: TENANT_A, userId: "user-1", amount: 300, idempotencyKey: `w-${n}`, requestHash: "h", now });
+  newDeposit({
+    id: id(n),
+    tenantId: fields.tenantId ?? TENANT_A,
+    userId: fields.userId ?? "user-1",
+    amount: 500,
+    idempotencyKey: fields.key ?? `key-${n}`,
+    requestHash: "h",
+    correlationId: "corr-1",
+    now: fields.now ?? NOW,
+  });
+const withdrawal = (n: number, now = NOW) => newWithdrawal({ id: id(n), tenantId: TENANT_A, userId: "user-1", amount: 300, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now });
 
 async function storeWith(...tenants: string[]): Promise<MemoryStore> {
   const store = new MemoryStore();

@@ -36,6 +36,8 @@ export interface Deposit {
   idempotencyKey: string;
   /** A digest of the request body: the same key with another body is a conflict. */
   requestHash: string;
+  /** The correlation id of the request that made it; null on older rows. */
+  correlationId: string | null;
   /** The provider's checkout session and where the buyer pays: null until the provider has answered. */
   providerSessionId: string | null;
   checkoutUrl: string | null;
@@ -60,6 +62,7 @@ export interface NewDeposit {
   amount: unknown;
   idempotencyKey: string;
   requestHash: string;
+  correlationId: string;
   now: Date;
 }
 

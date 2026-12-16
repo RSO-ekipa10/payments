@@ -51,7 +51,16 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
     const earlier = await earlierDeposit(repos, caller, key, hash);
     if (earlier !== null) return { deposit: earlier, created: false };
     const now = deps.clock.now();
-    const made = newDeposit({ id: deps.ids.newId(), tenantId: caller.tenantId, userId: caller.userId, amount, idempotencyKey: key, requestHash: hash, now });
+    const made = newDeposit({
+      id: deps.ids.newId(),
+      tenantId: caller.tenantId,
+      userId: caller.userId,
+      amount,
+      idempotencyKey: key,
+      requestHash: hash,
+      correlationId: caller.correlationId,
+      now,
+    });
     // The job's first look waits a minute: time enough for this request to finish parts 2 and 3 itself.
     const fresh = guardDomain(() => deferDepositCheck(made, addMs(now, reconcileDelayMs(0)), now));
     if (await repos.deposits.insert(fresh)) return { deposit: fresh, created: true };

@@ -5,7 +5,7 @@ import { deferDebit, deferPayout, markDebited, markPaidOut, newWithdrawal, rejec
 // A lease of a job moves the next time and nothing else: not an attempt, not the error.
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const UNTIL = new Date("2026-11-01T10:03:00.000Z");
-const input = { tenantId: "t-1", userId: "u-1", amount: 700, idempotencyKey: "key", requestHash: "hash", now: NOW };
+const input = { tenantId: "t-1", userId: "u-1", amount: 700, idempotencyKey: "key", requestHash: "hash", correlationId: "corr-1", now: NOW };
 
 describe("leases of the jobs", () => {
   it("move the next look of a pending deposit only", () => {

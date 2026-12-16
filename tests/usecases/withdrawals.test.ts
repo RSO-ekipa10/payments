@@ -33,7 +33,7 @@ describe("requestWithdrawal", () => {
     expect(created).toBe(true);
     // The debit job leaves it alone while this request is still talking to trading.
     expect(storedFirst).toMatchObject({ id: withdrawal.id, status: "requested", nextDebitAt: new Date(now.getTime() + DEBIT_GRACE_MS) });
-    expect(withdrawal).toMatchObject({ tenantId: TENANT_A, userId: "user-1", amount: 300, status: "debited" });
+    expect(withdrawal).toMatchObject({ tenantId: TENANT_A, userId: "user-1", amount: 300, status: "debited", correlationId: "corr-1" });
     expect(saga.withdrawals()).toEqual([withdrawal]);
     expect(saga.trading.requests).toEqual([{ withdrawalId: withdrawal.id, tenantId: TENANT_A, userId: "user-1", amount: 300, correlationId: "corr-1" }]);
     expect(saga.trading.creditsOf(TENANT_A, "user-1")).toBe(1_000_000 - 300);
@@ -102,13 +102,14 @@ describe("requestWithdrawal", () => {
     expect(withdrawal.status).toBe("debited");
   });
 
-  it("answers a repeat with the withdrawal as it is now, without a second debit", async () => {
+  it("answers a repeat with the withdrawal as it is now, still in the first request's correlation, without a second debit", async () => {
     const saga = await setupSaga();
     const first = await requestWithdrawal(saga.deps, tenantCaller(), request());
 
-    const repeat = await requestWithdrawal(saga.deps, tenantCaller(), request());
+    const repeat = await requestWithdrawal(saga.deps, tenantCaller("user-1", TENANT_A, 2), request());
 
     expect(repeat).toEqual({ withdrawal: first.withdrawal, created: false });
+    expect(repeat.withdrawal.correlationId).toBe("corr-1");
     expect(saga.trading.requests).toHaveLength(1);
   });
 

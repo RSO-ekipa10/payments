@@ -83,7 +83,16 @@ export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller
     const earlier = await earlierWithdrawal(repos, caller, key, hash);
     if (earlier !== null) return { withdrawal: earlier, created: false };
     const now = deps.clock.now();
-    const made = newWithdrawal({ id: deps.ids.newId(), tenantId: caller.tenantId, userId: caller.userId, amount, idempotencyKey: key, requestHash: hash, now });
+    const made = newWithdrawal({
+      id: deps.ids.newId(),
+      tenantId: caller.tenantId,
+      userId: caller.userId,
+      amount,
+      idempotencyKey: key,
+      requestHash: hash,
+      correlationId: caller.correlationId,
+      now,
+    });
     const fresh: Withdrawal = { ...made, nextDebitAt: addMs(now, DEBIT_GRACE_MS) };
     if (await repos.withdrawals.insert(fresh)) return { withdrawal: fresh, created: true };
     const raced = await earlierWithdrawal(repos, caller, key, hash);

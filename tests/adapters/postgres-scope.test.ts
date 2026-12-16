@@ -140,7 +140,7 @@ describe("the repositories", () => {
   it("fail a save that updated no row, and lock what they claim", async () => {
     const client = new RecordingClient();
     client.rowCounts = [["UPDATE", 0]];
-    const deposit = newDeposit({ id: "018f3c1e-7a00-7000-8000-000000000001", tenantId: TENANT_A, userId: "u", amount: 5, idempotencyKey: "k", requestHash: "h", now: NOW });
+    const deposit = newDeposit({ id: "018f3c1e-7a00-7000-8000-000000000001", tenantId: TENANT_A, userId: "u", amount: 5, idempotencyKey: "k", requestHash: "h", correlationId: "corr-1", now: NOW });
 
     await expect(depositRepository(asDb(client), TENANT_A).save(deposit)).rejects.toThrow(`deposits has no row ${deposit.id}`);
     await depositRepository(asDb(client), TENANT_A).claimDue(NOW, 5);
@@ -150,7 +150,7 @@ describe("the repositories", () => {
 
   it("give every field of a row back, with the tenant from the scope rather than from a column", async () => {
     const client = new RecordingClient();
-    const deposit = newDeposit({ id: "018f3c1e-7a00-7000-8000-000000000001", tenantId: TENANT_A, userId: "u", amount: 5, idempotencyKey: "k", requestHash: "h", now: NOW });
+    const deposit = newDeposit({ id: "018f3c1e-7a00-7000-8000-000000000001", tenantId: TENANT_A, userId: "u", amount: 5, idempotencyKey: "k", requestHash: "h", correlationId: "corr-1", now: NOW });
     const { values } = DEPOSITS.insert(deposit, "user_id, idempotency_key");
     client.rows = [Object.fromEntries(DEPOSITS.columns.split(", ").map((column, index) => [column, values[index]]))];
 
