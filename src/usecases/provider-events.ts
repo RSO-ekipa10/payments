@@ -59,6 +59,7 @@ export async function handleProviderEvent(deps: PaymentsDeps, event: ProviderEve
     return first ? "ignored" : "duplicate";
   }
 
+  // The webhook's own correlation id counts only for a row stored without one; otherwise the request's is kept.
   const trigger: Caller = { userId: "payment-provider", correlationId: event.correlationId, causationId: event.id };
   return deps.store.tenantTransaction(record.tenantId, async (repos): Promise<WebhookOutcome> => {
     const now = deps.clock.now();

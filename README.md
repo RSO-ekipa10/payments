@@ -89,6 +89,11 @@ Events are written to an outbox in the transaction of the change they report, an
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
 the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
 
+A deposit or withdrawal keeps the correlation id of the request that made it (the caller's `X-Correlation-Id`, or one
+made for the request). The debit at trading and the event that ends it carry that id as `correlationid`, also when a
+webhook or a job ends it minutes later, so one id finds the whole flow in every service's log. `causationid` names
+what ended it: the provider's event id, or the job (`deposit-check`, `payout`).
+
 ## Layout
 
 | Path | What it holds |

@@ -21,7 +21,8 @@ currency field, no conversion: the provider is always called in `EUR`, and its c
   with a wildcard such as `chance.payments.DepositSucceeded.*`.
 - **Format.** CloudEvents 1.0 in structured JSON mode: the message body is the whole event (`specversion`, `id`,
   `source`, `type`, `subject`, `time`, `datacontenttype`, `data`) with the extension attributes `tenantid`,
-  `correlationid` and `causationid`.
+  `correlationid` and `causationid`. `correlationid` is the one of the request that made the deposit or withdrawal;
+  an event published in answer (such as `WithdrawalRefunded`) keeps it, so one id follows the whole saga.
 - **At least once.** Drop duplicates by the event `id` (a UUIDv7, also in the NATS header `Nats-Msg-Id`): store it in
   the transaction of your change and skip a repeat.
 - **Order.** In writing order per publisher. Nothing is promised across tenants.

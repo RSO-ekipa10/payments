@@ -6,7 +6,7 @@ import { attachSession, depositVerdictOf, reconcileDelayMs, requestCheckoutSessi
 import type { DepositVerdict } from "./deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable, guardDomain } from "./errors.js";
 import type { Caller, PaymentsDeps, ProviderPayout, TenantRepositories } from "./ports.js";
-import { addMs, backoffMs } from "./support.js";
+import { addMs, backoffMs, inCorrelationOf } from "./support.js";
 import { payoutVerdictOf, settleWithdrawal, storeDebitOutcome } from "./withdrawals.js";
 import type { PayoutVerdict } from "./withdrawals.js";
 
@@ -153,7 +153,8 @@ export function retryDebits(deps: PaymentsDeps, batchSize: number): Promise<numb
     },
     async (withdrawal) => {
       const { id, tenantId, userId, amount } = withdrawal;
-      const outcome = await deps.trading.debit({ withdrawalId: id, tenantId, userId, amount, correlationId: jobCaller("debit-retry", id).correlationId });
+      const { correlationId } = inCorrelationOf(withdrawal, jobCaller("debit-retry", id));
+      const outcome = await deps.trading.debit({ withdrawalId: id, tenantId, userId, amount, correlationId });
       const after = await storeDebitOutcome(deps, withdrawal, outcome, "job");
       deps.logger.info({ withdrawalId: id, outcome: outcome.kind, status: after.status, attempts: after.debitAttempts }, "A debit was repeated");
     },

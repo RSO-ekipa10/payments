@@ -5,7 +5,7 @@ import { failWithdrawal, markDebited, markPaidOut, newWithdrawal, recordDebitAtt
 import type { Withdrawal, WithdrawalFailureReason } from "../domain/withdrawal.js";
 import { Conflict, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, backoffMs, checkIdempotencyKey, eventContext, outboxMessage, requestHash } from "./support.js";
+import { addMs, backoffMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 /** The debit job leaves a fresh withdrawal alone this long: the request that stored it is still asking trading. */
@@ -134,8 +134,9 @@ export function payoutVerdictOf(status: PayoutStatus): PayoutVerdict | null {
 }
 
 /**
- * Ends a debited withdrawal and writes its event in the same transaction (REL-01). A failed one also logs a warning
- * that starts with "WithdrawalFailed": the log alert (REQ-19) matches that text, so it fires without trading's help.
+ * Ends a debited withdrawal and writes its event in the same transaction (REL-01), caused by `trigger` but correlated
+ * with the withdrawal's own request, like trading's debit. A failed one also logs a warning that starts with
+ * "WithdrawalFailed": the log alert (REQ-19) matches that text, so it fires without trading's help.
  */
 export async function settleWithdrawal(
   repos: TenantRepositories,
@@ -145,7 +146,7 @@ export async function settleWithdrawal(
   trigger: Caller,
   now: Date,
 ): Promise<Withdrawal> {
-  const context = eventContext(deps, trigger, now);
+  const context = eventContext(deps, inCorrelationOf(withdrawal, trigger), now);
   if (verdict.to === "paid_out") {
     const paid = guardDomain(() => markPaidOut(withdrawal, now));
     await repos.withdrawals.save(paid);

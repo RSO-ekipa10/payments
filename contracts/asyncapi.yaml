@@ -218,11 +218,16 @@ components:
         correlationid:
           type: string
           minLength: 1
-          description: Ties the events of one business operation together (extension attribute)
+          description: |
+            Ties the events of one business operation together (extension attribute): the `X-Correlation-Id` of the
+            request that made the deposit or withdrawal (the debit call to trading carries it too), whether a webhook
+            or a background job ended it
         causationid:
           type: string
           minLength: 1
-          description: The request or event that caused this one (extension attribute)
+          description: |
+            The request or event that caused this one (extension attribute): the provider's webhook event id, or the
+            background job that ended the deposit or withdrawal (`deposit-check`, `payout`)
         data:
           type: object
     DepositSucceededData:
