@@ -14,11 +14,20 @@ replicaCount: 1
 service:
   port: 8080
 
+# GET /metrics has a port of its own, never service.port, so the gateway cannot route to it. The chart renders it as
+# METRICS_PORT, as the container port "metrics" and into the Pod annotations prometheus.io/scrape, /port and /path,
+# where Prometheus finds its target; the Service does not expose it.
+metrics:
+  port: 9464
+
+# Extra Pod annotations. The pipeline adds checksum/app-env, so the Pods restart when the Secret payments-env changes.
+# The prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
+podAnnotations: {}
+
 # Secret settings come from this Secret as environment variables: DATABASE_URL, PROVIDER_API_KEY and WEBHOOK_SECRET
 # (the provider's key and the secret that signs its webhooks), and KEYCLOAK_CLIENT_SECRET (the client "payments",
-# whose token trading accepts). The pipeline creates it from the
-# organization secret PAYMENTS_ENV; it is optional so the chart renders without it (a Pod without a required setting
-# stops at start with a message that names it).
+# whose token trading accepts). The pipeline creates it from the organization secret PAYMENTS_ENV; it is optional, so
+# the chart renders without it (a Pod without a required setting stops at start with a message that names it).
 existingSecret: payments-env
 
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
@@ -81,8 +90,8 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
-# Admits only the API gateway (and the payment provider, which posts its webhooks to it) to the HTTP port; needs a
-# network policy engine in the cluster.
+# Admits only the API gateway (and the payment provider, which posts its webhooks to it) to the HTTP port, and
+# Prometheus' namespace to the metrics port; needs a network policy engine in the cluster.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
@@ -92,6 +101,9 @@ networkPolicy:
   # The provider runs in the same namespace as payments.
   providerPodLabels:
     app.kubernetes.io/name: payment-provider
+  # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
+  metrics:
+    namespace: monitoring
 
 # Smoke test of every deploy: asks the readiness endpoint through the Service.
 smokeTest:
