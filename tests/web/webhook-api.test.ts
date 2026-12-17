@@ -96,6 +96,20 @@ describe("POST /v1/webhooks/payment-provider", () => {
     }
   });
 
+  it("takes a call without any body as zero bytes: a wrong signature is a 401, the right one a 400", async () => {
+    const t = String(Math.floor(h.clock.now().getTime() / 1000));
+    const post = (v1: string) => h.app.inject({ method: "POST", url: URL, headers: { "provider-signature": `t=${t},v1=${v1}` } });
+
+    const wrong = await post("0".repeat(64));
+    const right = await post(webhookSignature(WEBHOOK_SECRET, t, "").toString("hex"));
+
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json()).toMatchObject({ code: "invalid_signature" });
+    expect(right.statusCode).toBe(400);
+    expect(right.json()).toMatchObject({ code: "validation_failed", errors: [{ field: "body", message: "is no JSON" }] });
+    expect(responseErrors(URL, "post", 400, right.json())).toEqual([]);
+  });
+
   it("answers 503 with Retry-After while the provider cannot be read back, so the provider delivers again", async () => {
     const { event } = await paidDeposit();
     h.provider.failNext(new PaymentProviderUnavailable("down"));
