@@ -103,7 +103,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 |---|---|
 | `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
 | `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
-| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak (timeout, retries with backoff and jitter, circuit breaker), the runtime file's watcher, in-memory stores and fakes |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak (timeout, retries with backoff and jitter, circuit breaker), the runtime file's watcher, the metrics module, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
@@ -126,6 +126,7 @@ then keeps data in memory and logs events.
 |---|---|---|
 | `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
+| `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
@@ -154,6 +155,36 @@ change without a restart. Their order is defaults, then the file, then the envir
 values (`https://<public host>/realms/chance`, `https://<public host>/deposits/success` and `.../deposits/cancelled`)
 come from the pipeline's public host. A deploy without them stops at start with "... is required" instead of
 answering every token with 401 or sending buyers back to localhost.
+
+## Metrics
+
+The service counts and times every request it answers: rate, errors and duration of the HTTP API in the Prometheus
+text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
+reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
+(prom-client 15).
+
+| Series | Type | Labels |
+|---|---|---|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
+| `db_pool_waiting_clients` | gauge | none |
+| `process_*`, `nodejs_*` | prom-client's default process metrics | |
+
+- **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
+  The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts before the API does
+  and closes after it. Every service has the same default, so two of them started on one machine need different
+  ports.
+- **`route`** is the route's template (`/v1/deposits/:id`), or `unmatched` for a path no route matches. The id of a
+  deposit or withdrawal never becomes a label value, so the number of series stays bounded.
+- **`tenant`** is the tenant of the token the service verified, or `none`: no token, a token that was turned down, or
+  one that names no organization. The provider's webhook is `none` as well, also when it settles a tenant's deposit:
+  its proof is a signature, not a user's token. The label is never read from a header or the body.
+- **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
+  of its answer, the token check included.
+- **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
+  above 0 mean that requests and jobs queue for a connection: the pool is the bottleneck, too small or its
+  connections held too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
 
 ## Run and test
 

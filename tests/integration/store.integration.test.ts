@@ -2,6 +2,7 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { attachCheckoutSession, newDeposit, succeedDeposit } from "../../src/domain/deposit.js";
@@ -9,6 +10,7 @@ import type { Deposit } from "../../src/domain/deposit.js";
 import { attachPayout, failWithdrawal, markDebited, markPayoutRequested, markRefunded, newWithdrawal, recordDebitAttempt } from "../../src/domain/withdrawal.js";
 import { TenantNotReady } from "../../src/usecases/errors.js";
 import { RecordingLogger, TENANT_A, TENANT_B } from "../support/harness.js";
+import { parseSamples } from "../support/metrics.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -199,6 +201,35 @@ describe("withdrawals", () => {
         return new Set(rows.filter((row) => row !== null).map((row) => row.userId));
       });
       expect(owners).toEqual(new Set([`owner-${tenant}`]));
+    }
+  });
+});
+
+describe("the pool's gauges", () => {
+  it("follow a real pool of one connection: held, waited for, idle again", async () => {
+    const single = createPool(container.getConnectionUri(), 1);
+    const { registry } = createMetrics({ tenantOf: () => null, pool: single });
+    const gauges = async () => {
+      const samples = parseSamples(await registry.metrics());
+      const valueOf = (name: string, state?: string) => samples.find((sample) => sample.name === name && sample.labels["state"] === state)?.value;
+      return { total: valueOf("db_pool_connections", "total"), idle: valueOf("db_pool_connections", "idle"), waiting: valueOf("db_pool_waiting_clients") };
+    };
+
+    try {
+      expect(await gauges()).toEqual({ total: 0, idle: 0, waiting: 0 });
+
+      const held = await single.connect();
+      expect(await gauges()).toEqual({ total: 1, idle: 0, waiting: 0 });
+
+      // The readiness probe's ping, as a store on this pool sends it: with the only connection held, it queues.
+      const queued = new PostgresStore(single, logger).ping();
+      expect(await gauges()).toEqual({ total: 1, idle: 0, waiting: 1 });
+
+      held.release();
+      await queued;
+      expect(await gauges()).toEqual({ total: 1, idle: 1, waiting: 0 });
+    } finally {
+      await single.end();
     }
   });
 });

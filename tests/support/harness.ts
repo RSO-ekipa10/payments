@@ -15,6 +15,7 @@ import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "
 import { authenticate, requireAuth, tenantUserOf } from "../../src/web/auth.js";
 import type { AuthOptions } from "../../src/web/auth.js";
 import { buildApp } from "../../src/web/app.js";
+import type { WebDeps } from "../../src/web/app.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
 
 /** Keeps every log call, so a test can look at what was logged. */
@@ -127,8 +128,8 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
   });
 }
 
-/** The web application with real JWT verification against a local key. */
-export async function createHarness(options: { probes?: boolean } = {}) {
+/** The web application with real JWT verification against a local key. It records metrics only when given `metrics`. */
+export async function createHarness(options: { probes?: boolean } & Pick<WebDeps, "metrics"> = {}) {
   const core = createCore();
   await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
@@ -154,6 +155,7 @@ export async function createHarness(options: { probes?: boolean } = {}) {
     health: { ping: () => core.store.ping(), isDraining: () => draining },
     useCases: createUseCases(core.deps),
     webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
+    metrics: options.metrics,
   });
   if (options.probes) addProbeRoutes(app, auth);
   await app.ready();
