@@ -104,6 +104,14 @@ describe("requests", () => {
     expect(h.store.snapshot().tenants.get(TENANT_A)).toEqual({ deposits: [], withdrawals: [] });
   });
 
+  it.each(["/v1/deposits", "/v1/withdrawals"])("answers %s/{id} with an id over 100 characters with 414 uri_too_long", async (prefix) => {
+    const response = await call(`${prefix}/${"x".repeat(101)}`, { roles: ["trader"], organization: [TENANT_A] });
+    expect(response.status).toBe(414);
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.body).toMatchObject({ type: "urn:chance:problem:uri-too-long", code: "uri_too_long" });
+    expect(responseErrors(`${prefix}/{id}`, "get", 414, response.body)).toEqual([]);
+  });
+
   it("answers an unknown method on a known path with 404, as an unknown path", async () => {
     const response = await h.app.inject({ method: "DELETE", url: "/v1/deposits" });
     expect(response.statusCode).toBe(404);

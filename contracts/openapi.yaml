@@ -122,6 +122,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/webhooks/payment-provider:
@@ -265,6 +267,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
@@ -384,6 +388,12 @@ components:
             $ref: '#/components/schemas/Problem'
     UnsupportedMediaType:
       description: The body's media type is not one the service reads; send `application/json` (code `unsupported_media_type`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UriTooLong:
+      description: A path parameter is over 100 characters (code `uri_too_long`)
       content:
         application/problem+json:
           schema:

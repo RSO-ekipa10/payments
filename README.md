@@ -39,8 +39,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   was open. A rejection names the stored withdrawal (`withdrawalId`, `Location`). A repeat answers `202` while the
   saga runs and `200` once it has ended.
 - Errors are RFC 9457 problems whose `code` names the problem. What the HTTP layer refuses by itself has codes of its
-  own: `413` `payload_too_large` (a body over 16 KiB) and `415` `unsupported_media_type` (a body of a media type the
-  service does not read, a form for example).
+  own: `413` `payload_too_large` (a body over 16 KiB), `415` `unsupported_media_type` (a body of a media type the
+  service does not read, a form for example) and `414` `uri_too_long` (an id over 100 characters).
 
 ## Flows
 
@@ -94,8 +94,8 @@ the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
 
 A deposit or withdrawal keeps the correlation id of the request that made it (the caller's `X-Correlation-Id`, or one
 made for the request). The debit at trading and the event that ends it carry that id as `correlationid`, also when a
-webhook or a job ends it minutes later, so one id finds the whole flow in every service's log. `causationid` names
-what ended it: the provider's event id, or the job (`deposit-check`, `payout`).
+webhook or a job ends it minutes later, so one id ties the request, the debit and the event together. `causationid`
+names what ended it: the provider's event id, or the job (`deposit-check`, `payout`).
 
 ## Layout
 
