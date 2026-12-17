@@ -4,7 +4,7 @@ These files come first and the code follows them; the tests fail where the two p
 
 | File | What it says |
 |---|---|
-| `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409` and `503` (with `Retry-After`) cases |
+| `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409`, `413`, `415` and `503` (with `Retry-After`) cases |
 | `asyncapi.yaml` | AsyncAPI 3.0: the four events payments publishes (DepositSucceeded, DepositFailed, WithdrawalSucceeded, WithdrawalFailed) and the two it consumes (TenantCreated, WithdrawalRefunded) |
 | `trading-debit.openapi.yaml` | **Proposal.** The debit that payments asks of trading in the withdrawal saga |
 

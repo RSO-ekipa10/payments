@@ -38,6 +38,9 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when trading's circuit
   was open. A rejection names the stored withdrawal (`withdrawalId`, `Location`). A repeat answers `202` while the
   saga runs and `200` once it has ended.
+- Errors are RFC 9457 problems whose `code` names the problem. What the HTTP layer refuses by itself has codes of its
+  own: `413` `payload_too_large` (a body over 16 KiB) and `415` `unsupported_media_type` (a body of a media type the
+  service does not read, a form for example).
 
 ## Flows
 
