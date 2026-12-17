@@ -17,7 +17,13 @@ info:
       `idempotency_key_reused`.
     - The return addresses of the checkout page (`successUrl`, `cancelUrl`) are fixed by the service's configuration.
       A request cannot set them: a body with any field besides `amount` is a `400`.
-    - Errors are RFC 9457 `application/problem+json`. Every `503` carries `Retry-After`.
+    - Errors are RFC 9457 `application/problem+json`: `code` names the problem, and `type` is
+      `urn:chance:problem:` and the code with hyphens. Every `503` carries `Retry-After`.
+    - A request the HTTP layer refuses keeps its status and gets a code of its own: `413` `payload_too_large` (a body
+      over 16 KiB), `415` `unsupported_media_type` (a body of a media type the service does not read, a form for
+      example), `414` `uri_too_long` (a path parameter over 100 characters), `405` `method_not_allowed` (not reached:
+      an unknown method on a known path answers `404` like an unknown path); any other `4xx` of the HTTP layer keeps its
+      status with `bad_request`.
     - A tenant whose schema does not exist yet (its TenantCreated has not been processed) answers `503`
       `tenant_not_ready` with `Retry-After`.
     - The gateway routes the prefixes `/v1/deposits`, `/v1/withdrawals` and `/v1/webhooks/payment-provider`; it does not
@@ -87,6 +93,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotencyKeyReused'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/deposits/{id}:
@@ -112,6 +122,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/webhooks/payment-provider:
@@ -155,6 +167,10 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/withdrawals:
@@ -222,6 +238,10 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RejectedWithdrawalProblem'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/withdrawals/{id}:
@@ -247,6 +267,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
@@ -354,6 +376,24 @@ components:
             $ref: '#/components/schemas/Problem'
     NotFound:
       description: Not found; also the answer for another user's or another tenant's resources
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: The body is over 16 KiB (code `payload_too_large`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: The body's media type is not one the service reads; send `application/json` (code `unsupported_media_type`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UriTooLong:
+      description: A path parameter is over 100 characters (code `uri_too_long`)
       content:
         application/problem+json:
           schema:

@@ -21,7 +21,8 @@ export function registerWebhookRoutes(app: FastifyInstance, useCases: UseCases, 
     scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_request, body, parsed) => parsed(null, body));
 
     scope.post("/v1/webhooks/payment-provider", { schema: schemas.webhook }, async (request) => {
-      const rawBody = request.body as Buffer;
+      // No body at all leaves request.body undefined, and the HMAC throws on that: zero bytes instead.
+      const rawBody = (request.body ?? Buffer.alloc(0)) as Buffer;
       const header = request.headers["provider-signature"];
       const verdict =
         options.secret === null

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { responseErrors } from "../support/contracts.js";
 import { TENANT_A, createHarness } from "../support/harness.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -75,6 +76,46 @@ describe("requests", () => {
       expect(response.headers["content-type"]).toContain(PROBLEM);
       expect(response.json()).toMatchObject({ code: "bad_request", detail: "The request URL is invalid", instance: url });
     }
+  });
+
+  it.each([
+    [405, "method_not_allowed"],
+    [413, "payload_too_large"],
+    [415, "unsupported_media_type"],
+    [418, "bad_request"],
+  ])("answers an error with status %i with the code %s and the type that goes with it", async (status, code) => {
+    const response = await call(`/_probe/status/${status}`);
+    expect(response.status).toBe(status);
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.body).toMatchObject({ type: `urn:chance:problem:${code.replaceAll("_", "-")}`, status, code });
+  });
+
+  it.each([
+    ["a body over the limit", 413, "payload_too_large", "application/json", JSON.stringify({ padding: "x".repeat(16 * 1024) })],
+    ["a form", 415, "unsupported_media_type", "application/x-www-form-urlencoded", "amount=2500"],
+  ])("answers %s with %i %s on every POST, as the contract says", async (_case, status, code, contentType, payload) => {
+    const token = await h.bearer({ roles: ["trader"], organization: [TENANT_A] });
+    for (const url of ["/v1/webhooks/payment-provider", "/v1/deposits", "/v1/withdrawals"]) {
+      const response = await h.app.inject({ method: "POST", url, headers: { ...token, "idempotency-key": "refused", "content-type": contentType }, payload });
+      expect(response.statusCode, url).toBe(status);
+      expect(response.json(), url).toMatchObject({ type: `urn:chance:problem:${code.replaceAll("_", "-")}`, code });
+      expect(responseErrors(url, "post", status, response.json()), url).toEqual([]);
+    }
+    expect(h.store.snapshot().tenants.get(TENANT_A)).toEqual({ deposits: [], withdrawals: [] });
+  });
+
+  it.each(["/v1/deposits", "/v1/withdrawals"])("answers %s/{id} with an id over 100 characters with 414 uri_too_long", async (prefix) => {
+    const response = await call(`${prefix}/${"x".repeat(101)}`, { roles: ["trader"], organization: [TENANT_A] });
+    expect(response.status).toBe(414);
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.body).toMatchObject({ type: "urn:chance:problem:uri-too-long", code: "uri_too_long" });
+    expect(responseErrors(`${prefix}/{id}`, "get", 414, response.body)).toEqual([]);
+  });
+
+  it("answers an unknown method on a known path with 404, as an unknown path", async () => {
+    const response = await h.app.inject({ method: "DELETE", url: "/v1/deposits" });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: "not_found" });
   });
 
   it("answers 401 with a Bearer challenge when there is no token", async () => {

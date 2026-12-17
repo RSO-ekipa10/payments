@@ -4,7 +4,7 @@ These files come first and the code follows them; the tests fail where the two p
 
 | File | What it says |
 |---|---|
-| `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409` and `503` (with `Retry-After`) cases |
+| `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409`, `413`, `414`, `415` and `503` (with `Retry-After`) cases |
 | `asyncapi.yaml` | AsyncAPI 3.0: the four events payments publishes (DepositSucceeded, DepositFailed, WithdrawalSucceeded, WithdrawalFailed) and the two it consumes (TenantCreated, WithdrawalRefunded) |
 | `trading-debit.openapi.yaml` | **Proposal.** The debit that payments asks of trading in the withdrawal saga |
 
@@ -21,7 +21,8 @@ currency field, no conversion: the provider is always called in `EUR`, and its c
   with a wildcard such as `chance.payments.DepositSucceeded.*`.
 - **Format.** CloudEvents 1.0 in structured JSON mode: the message body is the whole event (`specversion`, `id`,
   `source`, `type`, `subject`, `time`, `datacontenttype`, `data`) with the extension attributes `tenantid`,
-  `correlationid` and `causationid`.
+  `correlationid` and `causationid`. `correlationid` is the one of the request that made the deposit or withdrawal;
+  an event published in answer (such as `WithdrawalRefunded`) keeps it, so one id follows the whole saga.
 - **At least once.** Drop duplicates by the event `id` (a UUIDv7, also in the NATS header `Nats-Msg-Id`): store it in
   the transaction of your change and skip a repeat.
 - **Order.** In writing order per publisher. Nothing is promised across tenants.

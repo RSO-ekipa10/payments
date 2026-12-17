@@ -34,7 +34,16 @@ afterAll(async () => {
 });
 
 const deposit = (n: number, fields: { tenantId?: string; userId?: string; key?: string; now?: Date } = {}): Deposit =>
-  newDeposit({ id: id(n), tenantId: fields.tenantId ?? TENANT_A, userId: fields.userId ?? "user-1", amount: 500, idempotencyKey: fields.key ?? `key-${n}`, requestHash: "hash", now: fields.now ?? NOW });
+  newDeposit({
+    id: id(n),
+    tenantId: fields.tenantId ?? TENANT_A,
+    userId: fields.userId ?? "user-1",
+    amount: 500,
+    idempotencyKey: fields.key ?? `key-${n}`,
+    requestHash: "hash",
+    correlationId: "corr-1",
+    now: fields.now ?? NOW,
+  });
 
 describe("tenant schemas", () => {
   it("are listed once provisioned; an unknown tenant is not ready and a malformed id is refused", async () => {
@@ -146,7 +155,7 @@ describe("deposits", () => {
 
 describe("withdrawals", () => {
   it("follow the saga through the table's constraints and come back as they were saved", async () => {
-    const requested = newWithdrawal({ id: id(21), tenantId: TENANT_A, userId: "user-1", amount: 300, idempotencyKey: "w-21", requestHash: "h", now: NOW });
+    const requested = newWithdrawal({ id: id(21), tenantId: TENANT_A, userId: "user-1", amount: 300, idempotencyKey: "w-21", requestHash: "h", correlationId: "corr-1", now: NOW });
     const steps = [
       recordDebitAttempt(requested, { at: minutes(1), error: "trading timed out" }, NOW),
       markDebited(requested, minutes(2)),
@@ -165,8 +174,10 @@ describe("withdrawals", () => {
 
   it("are claimed for the debit and for the payout separately", async () => {
     await store.tenantTransaction(TENANT_A, async (r) => {
-      await r.withdrawals.insert(newWithdrawal({ id: id(31), tenantId: TENANT_A, userId: "u", amount: 10, idempotencyKey: "w-31", requestHash: "h", now: NOW }));
-      await r.withdrawals.insert(markDebited(newWithdrawal({ id: id(32), tenantId: TENANT_A, userId: "u", amount: 10, idempotencyKey: "w-32", requestHash: "h", now: NOW }), NOW));
+      await r.withdrawals.insert(newWithdrawal({ id: id(31), tenantId: TENANT_A, userId: "u", amount: 10, idempotencyKey: "w-31", requestHash: "h", correlationId: "corr-1", now: NOW }));
+      await r.withdrawals.insert(
+        markDebited(newWithdrawal({ id: id(32), tenantId: TENANT_A, userId: "u", amount: 10, idempotencyKey: "w-32", requestHash: "h", correlationId: "corr-1", now: NOW }), NOW),
+      );
     });
 
     await store.tenantTransaction(TENANT_A, async (r) => {
@@ -178,7 +189,7 @@ describe("withdrawals", () => {
   it("never let two tenants' transactions at once see each other's rows through a pooled connection", async () => {
     const insert = (tenant: string, n: number) =>
       store.tenantTransaction(tenant, (r) =>
-        r.withdrawals.insert(newWithdrawal({ id: id(n), tenantId: tenant, userId: `owner-${tenant}`, amount: 10, idempotencyKey: `c-${n}`, requestHash: "h", now: NOW })),
+        r.withdrawals.insert(newWithdrawal({ id: id(n), tenantId: tenant, userId: `owner-${tenant}`, amount: 10, idempotencyKey: `c-${n}`, requestHash: "h", correlationId: "corr-1", now: NOW })),
       );
     await Promise.all(Array.from({ length: 20 }, (_, n) => insert(n % 2 === 0 ? TENANT_A : TENANT_B, 100 + n)));
 

@@ -22,7 +22,7 @@ import type { Withdrawal } from "../../src/domain/withdrawal.js";
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const LATER = new Date("2026-11-01T10:02:00.000Z");
 const LEASE = new Date("2026-11-01T10:04:00.000Z");
-const input = { id: "w-1", tenantId: "t-1", userId: "u-1", amount: 1200, idempotencyKey: "key-1", requestHash: "hash-1", now: NOW };
+const input = { id: "w-1", tenantId: "t-1", userId: "u-1", amount: 1200, idempotencyKey: "key-1", requestHash: "hash-1", correlationId: "corr-1", now: NOW };
 
 const requested = (): Withdrawal => newWithdrawal(input);
 const debited = (): Withdrawal => markDebited(requested(), NOW);

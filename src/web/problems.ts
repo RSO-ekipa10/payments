@@ -38,6 +38,15 @@ const STATUS_BY_KIND: Record<UseCaseErrorKind, number> = {
   unavailable: 503,
 };
 
+/** Codes of the 4xx Fastify raises on a matched route (a body too large, a media type without a parser), by status; any other is bad_request. */
+const CODE_BY_STATUS: Readonly<Record<number, string>> = {
+  405: "method_not_allowed",
+  413: "payload_too_large",
+  415: "unsupported_media_type",
+};
+
+const clientErrorCode = (status: number): string => CODE_BY_STATUS[status] ?? "bad_request";
+
 function problem(request: FastifyRequest, status: number, code: string, detail: string, errors?: FieldError[]): Problem {
   return {
     type: `urn:chance:problem:${code.replaceAll("_", "-")}`,
@@ -105,7 +114,7 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     }
     const status = typeof error.statusCode === "number" ? error.statusCode : 500;
     if (status >= 400 && status < 500) {
-      return send(reply, problem(request, status, "bad_request", error.message));
+      return send(reply, problem(request, status, clientErrorCode(status), error.message));
     }
     // The cause goes to the log only; the caller never sees internals.
     request.log.error({ err: error }, "Unhandled error");

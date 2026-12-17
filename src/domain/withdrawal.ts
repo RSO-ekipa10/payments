@@ -54,6 +54,8 @@ export interface Withdrawal {
   idempotencyKey: string;
   /** A digest of the request body: the same key with another body is a conflict. */
   requestHash: string;
+  /** The correlation id of the request that made it: the debit and the event that ends it carry it too; null on older rows. */
+  correlationId: string | null;
   /** Only when rejected, failed or refunded. */
   reason: WithdrawalReason | null;
   /** The provider's payout, once one was created. */
@@ -84,6 +86,7 @@ export interface NewWithdrawal {
   amount: unknown;
   idempotencyKey: string;
   requestHash: string;
+  correlationId: string;
   now: Date;
 }
 

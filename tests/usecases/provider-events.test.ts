@@ -38,7 +38,7 @@ async function withdrawalWithPayout(saga: Saga, storeId = true) {
 const outboxTypes = (saga: Saga) => saga.outbox().map((row) => row.type);
 
 describe("a webhook about a checkout session", () => {
-  it("settles a paid deposit as succeeded and writes DepositSucceeded, caused by the event", async () => {
+  it("settles a paid deposit as succeeded and writes DepositSucceeded, caused by the event, in the request's correlation", async () => {
     const saga = await setupSaga();
     const { deposit, sessionId } = await depositWithSession(saga);
     saga.provider.pay(sessionId);
@@ -49,7 +49,7 @@ describe("a webhook about a checkout session", () => {
     expect(saga.deposits()[0]).toMatchObject({ id: deposit.id, status: "succeeded", completedAt: saga.clock.now() });
     const [row] = saga.outbox();
     expect(row?.type).toBe("si.chance.payments.DepositSucceeded.v1");
-    expect(row?.payload).toMatchObject({ correlationid: "corr-webhook", causationid: event.id, data: { depositId: deposit.id, amount: 2500 } });
+    expect(row?.payload).toMatchObject({ correlationid: tenantCaller().correlationId, causationid: event.id, data: { depositId: deposit.id, amount: 2500 } });
     expect(saga.providerEvents()).toEqual([expect.objectContaining({ id: event.id, objectId: sessionId })]);
   });
 
@@ -118,6 +118,17 @@ describe("a webhook about a checkout session", () => {
     expect(saga.deposits()[0]).toMatchObject({ status: "succeeded", providerSessionId: session?.id, checkoutUrl: session?.url });
   });
 
+  it("takes the webhook's correlation id for a deposit stored without one", async () => {
+    const saga = await setupSaga();
+    const { deposit, sessionId } = await depositWithSession(saga);
+    await saga.store.tenantTransaction(TENANT_A, (repos) => repos.deposits.save({ ...deposit, correlationId: null }));
+    saga.provider.pay(sessionId);
+
+    await handleProviderEvent(saga.deps, eventAbout("checkout_session", sessionId));
+
+    expect(saga.outbox()[0]?.payload).toMatchObject({ correlationid: "corr-webhook" });
+  });
+
   it("refuses a session whose amount or id differs from the deposit it names", async () => {
     const saga = await setupSaga();
     const { deposit, sessionId } = await depositWithSession(saga, 2500);
@@ -178,6 +189,22 @@ describe("a webhook about a payout", () => {
 
     expect(saga.withdrawals()[0]).toMatchObject({ id: withdrawal.id, status: "paid_out" });
     expect(outboxTypes(saga)).toEqual(["si.chance.payments.WithdrawalSucceeded.v1"]);
+  });
+
+  it("keeps the request's correlation id through the debit to the event that ends the saga", async () => {
+    const saga = await setupSaga();
+    const { withdrawal, payoutId } = await withdrawalWithPayout(saga);
+    saga.provider.declinePayouts = true;
+    saga.provider.settlePayouts();
+    const event = eventAbout("payout", payoutId, "payout.failed");
+
+    await handleProviderEvent(saga.deps, event);
+
+    const { correlationId } = tenantCaller();
+    expect(withdrawal.correlationId).toBe(correlationId);
+    expect(saga.trading.requests).toEqual([expect.objectContaining({ withdrawalId: withdrawal.id, correlationId })]);
+    expect(saga.outbox()[0]?.payload).toMatchObject({ type: "si.chance.payments.WithdrawalFailed.v1", correlationid: correlationId, causationid: event.id });
+    expect(saga.logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: expect.objectContaining({ correlationId }) }));
   });
 
   it("fails a declined payout, writes WithdrawalFailed for the refund, and logs the line the alert looks for", async () => {

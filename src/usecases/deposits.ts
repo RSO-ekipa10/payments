@@ -5,7 +5,7 @@ import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
 import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, checkIdempotencyKey, eventContext, outboxMessage, providerUnavailable, requestHash } from "./support.js";
+import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 const MINUTE_MS = 60_000;
@@ -51,7 +51,16 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
     const earlier = await earlierDeposit(repos, caller, key, hash);
     if (earlier !== null) return { deposit: earlier, created: false };
     const now = deps.clock.now();
-    const made = newDeposit({ id: deps.ids.newId(), tenantId: caller.tenantId, userId: caller.userId, amount, idempotencyKey: key, requestHash: hash, now });
+    const made = newDeposit({
+      id: deps.ids.newId(),
+      tenantId: caller.tenantId,
+      userId: caller.userId,
+      amount,
+      idempotencyKey: key,
+      requestHash: hash,
+      correlationId: caller.correlationId,
+      now,
+    });
     // The job's first look waits a minute: time enough for this request to finish parts 2 and 3 itself.
     const fresh = guardDomain(() => deferDepositCheck(made, addMs(now, reconcileDelayMs(0)), now));
     if (await repos.deposits.insert(fresh)) return { deposit: fresh, created: true };
@@ -115,9 +124,12 @@ export function depositVerdictOf(status: CheckoutSessionStatus): DepositVerdict 
   }
 }
 
-/** Ends a pending deposit and writes its event in the same transaction (REL-01). `trigger` is what the event was caused by. */
+/**
+ * Ends a pending deposit and writes its event in the same transaction (REL-01). `trigger` is what the event was caused
+ * by; its correlation id is the deposit's own request's.
+ */
 export async function settleDeposit(repos: TenantRepositories, deps: Pick<UseCaseDeps, "ids">, deposit: Deposit, verdict: DepositVerdict, trigger: Caller, now: Date): Promise<Deposit> {
-  const context = eventContext(deps, trigger, now);
+  const context = eventContext(deps, inCorrelationOf(deposit, trigger), now);
   const settled = guardDomain(() => (verdict.to === "succeeded" ? succeedDeposit(deposit, now) : failDeposit(deposit, verdict.reason, now)));
   const event =
     verdict.to === "succeeded"

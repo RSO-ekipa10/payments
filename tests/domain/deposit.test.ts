@@ -18,7 +18,7 @@ import { DomainError } from "../../src/domain/errors.js";
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const LATER = new Date("2026-11-01T10:07:00.000Z");
 const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
-const input = { id: "d-1", tenantId: "t-1", userId: "u-1", amount: 2500, idempotencyKey: "key-1", requestHash: "hash-1", now: NOW };
+const input = { id: "d-1", tenantId: "t-1", userId: "u-1", amount: 2500, idempotencyKey: "key-1", requestHash: "hash-1", correlationId: "corr-1", now: NOW };
 const session = { id: "cs_1", url: "https://provider.example/checkout/cs_1" };
 
 const pending = (): Deposit => newDeposit(input);

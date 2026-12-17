@@ -36,6 +36,15 @@ export const eventContext = (deps: { ids: IdGenerator }, caller: Caller, now: Da
   causationId: caller.causationId,
 });
 
+/**
+ * `trigger` (a webhook, a job) as the cause, but in the correlation of the request that made the deposit or withdrawal:
+ * the request and the event that ends it share one id. A row from before the id was stored keeps the trigger's.
+ */
+export const inCorrelationOf = (record: { correlationId: string | null }, trigger: Caller): Caller => ({
+  ...trigger,
+  correlationId: record.correlationId ?? trigger.correlationId,
+});
+
 /** The outbox row of an event, written in the transaction of the change it reports (REL-01). */
 export const outboxMessage = (name: EventName, event: CloudEvent<unknown>, aggregateId: string, now: Date): OutboxMessage => ({
   id: event.id,

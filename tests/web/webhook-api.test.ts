@@ -7,7 +7,7 @@ import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderUnavailable } from "../../src/usecases/errors.js";
 import { buildApp } from "../../src/web/app.js";
 import { responseErrors } from "../support/contracts.js";
-import { WEBHOOK_SECRET, createCore, createHarness, tenantCaller } from "../support/harness.js";
+import { TENANT_A, WEBHOOK_SECRET, createCore, createHarness, tenantCaller } from "../support/harness.js";
 
 const URL = "/v1/webhooks/payment-provider";
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -41,6 +41,18 @@ describe("POST /v1/webhooks/payment-provider", () => {
     expect(responseErrors(URL, "post", 200, response.body)).toEqual([]);
     expect(deposits()[0]?.status).toBe("succeeded");
     expect((await h.webhook(event)).body).toEqual({ status: "duplicate" });
+  });
+
+  it("ends a deposit with an event in the correlation of the request that made it, not in the webhook's", async () => {
+    const headers = { ...(await h.bearer({ sub: "user-1", roles: ["trader"], organization: [TENANT_A] })), "idempotency-key": "traced", "x-correlation-id": "trace-deposit-1" };
+    const created = await h.app.inject({ method: "POST", url: "/v1/deposits", headers, payload: { amount: 2500 } });
+    const sessionId = h.provider.sessions()[0]?.id ?? "";
+    h.provider.pay(sessionId);
+
+    const response = await h.webhook({ id: "evt_000000000000000000000002", type: "checkout.session.completed", data: { object: "checkout_session", id: sessionId } });
+
+    expect(response.headers["x-correlation-id"]).not.toBe("trace-deposit-1");
+    expect(h.store.snapshot().outbox[0]?.payload).toMatchObject({ correlationid: "trace-deposit-1", data: { depositId: created.json<{ id: string }>().id } });
   });
 
   it("checks the signature over the bytes as they came, spaces and order included", async () => {
@@ -82,6 +94,20 @@ describe("POST /v1/webhooks/payment-provider", () => {
       expect(response.status).toBe(400);
       expect(responseErrors(URL, "post", 400, response.body)).toEqual([]);
     }
+  });
+
+  it("takes a call without any body as zero bytes: a wrong signature is a 401, the right one a 400", async () => {
+    const t = String(Math.floor(h.clock.now().getTime() / 1000));
+    const post = (v1: string) => h.app.inject({ method: "POST", url: URL, headers: { "provider-signature": `t=${t},v1=${v1}` } });
+
+    const wrong = await post("0".repeat(64));
+    const right = await post(webhookSignature(WEBHOOK_SECRET, t, "").toString("hex"));
+
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json()).toMatchObject({ code: "invalid_signature" });
+    expect(right.statusCode).toBe(400);
+    expect(right.json()).toMatchObject({ code: "validation_failed", errors: [{ field: "body", message: "is no JSON" }] });
+    expect(responseErrors(URL, "post", 400, right.json())).toEqual([]);
   });
 
   it("answers 503 with Retry-After while the provider cannot be read back, so the provider delivers again", async () => {

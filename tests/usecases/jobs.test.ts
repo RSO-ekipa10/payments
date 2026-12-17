@@ -41,7 +41,7 @@ describe("checkDeposits", () => {
     expect(await checkDeposits(saga.deps, BATCH)).toBe(1);
   });
 
-  it("settles a deposit whose webhook got lost, as soon as a look finds the session paid", async () => {
+  it("settles a deposit whose webhook got lost, as soon as a look finds the session paid, in the request's correlation", async () => {
     const saga = await setupSaga();
     const deposit = await pendingDeposit(saga);
     saga.provider.pay(deposit.providerSessionId!);
@@ -50,7 +50,19 @@ describe("checkDeposits", () => {
     await checkDeposits(saga.deps, BATCH);
 
     expect(saga.deposits()[0]).toMatchObject({ status: "succeeded" });
-    expect(saga.outbox()[0]?.payload).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", correlationid: `deposit-check:${deposit.id}` });
+    expect(saga.outbox()[0]?.payload).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", correlationid: tenantCaller().correlationId, causationid: "deposit-check" });
+  });
+
+  it("names the job as the correlation of a deposit stored without the request's", async () => {
+    const saga = await setupSaga();
+    const deposit = await pendingDeposit(saga);
+    await saga.store.tenantTransaction(TENANT_A, (repos) => repos.deposits.save({ ...deposit, correlationId: null }));
+    saga.provider.pay(deposit.providerSessionId!);
+    saga.clock.advanceMs(MINUTE);
+
+    await checkDeposits(saga.deps, BATCH);
+
+    expect(saga.outbox()[0]?.payload).toMatchObject({ correlationid: `deposit-check:${deposit.id}` });
   });
 
   it.each([
@@ -212,6 +224,7 @@ describe("retryDebits", () => {
 
     expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", lastError: null });
     expect(saga.trading.requests.map((request) => request.withdrawalId)).toEqual([withdrawal.id, withdrawal.id]);
+    expect(saga.trading.requests.map((request) => request.correlationId)).toEqual([tenantCaller().correlationId, tenantCaller().correlationId]);
     expect(saga.trading.creditsOf(TENANT_A, "user-1")).toBe(1_000_000 - 400);
   });
 
@@ -307,6 +320,7 @@ describe("sendPayouts", () => {
     expect(saga.withdrawals()[0]).toMatchObject({ status: "failed", reason: "forced" });
     expect(saga.provider.calls).toEqual([]);
     expect(types(saga)).toEqual(["WithdrawalFailed"]);
+    expect(saga.outbox()[0]?.payload).toMatchObject({ correlationid: tenantCaller().correlationId, causationid: "payout" });
   });
 
   it("reads the flag at each use, and no longer applies it once a create may have gone out", async () => {

@@ -156,6 +156,8 @@ describe("the outbox relay over NATS", () => {
     expect(await messages()).toBe(published);
     const stored = await manager.streams.getMessage("PAYMENTS", { last_by_subj: `chance.payments.DepositSucceeded.${tenantId}` });
     expect(stored?.json()).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", tenantid: tenantId, data: { depositId: deposit.id, amount: 2500 } });
+    // The request's id, read back from the deposit's row; the webhook is only the cause.
+    expect(stored?.json()).toMatchObject({ correlationid: tenantCaller().correlationId, causationid: "evt_paid" });
   });
 });
 

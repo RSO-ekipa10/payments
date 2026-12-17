@@ -121,6 +121,10 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
   app.get("/_probe/boom", { onRequest }, () => {
     throw new Error("something unexpected");
   });
+  // An error with a status, as Fastify and its plugins raise them.
+  app.get<{ Params: { status: string } }>("/_probe/status/:status", (request) => {
+    throw Object.assign(new Error("Raised with a status"), { statusCode: Number(request.params.status) });
+  });
 }
 
 /** The web application with real JWT verification against a local key. */

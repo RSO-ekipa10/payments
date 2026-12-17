@@ -7,6 +7,7 @@ import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS_DIRS, migrateTenantSchema, provisionTenantSchema, runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
+import { depositRepository, withdrawalRepository } from "../../src/adapters/postgres/postgres-repositories.js";
 import { createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { RecordingLogger } from "../support/harness.js";
 
@@ -39,15 +40,18 @@ const schemaExists = (name: string) => count("SELECT 1 FROM information_schema.s
 const tables = async (schema: string) =>
   (await pool.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name", [schema])).rows.map((row) => row.table_name);
 
-/** Statements with one tenant's schema on the search path, as the tenant files and the store see it. */
-async function inTenant<T>(tenantId: string, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+/** Statements with one tenant's schema on the search path, as the tenant files and the store see it; rolled back unless `keep`. */
+async function inTenant<T>(tenantId: string, work: (client: pg.PoolClient) => Promise<T>, keep = false): Promise<T> {
   const client = await pool.connect();
+  let end = "ROLLBACK";
   try {
     await client.query("BEGIN");
     await client.query(`SET LOCAL search_path TO "${tenantSchemaName(tenantId)}"`);
-    return await work(client);
+    const result = await work(client);
+    if (keep) end = "COMMIT";
+    return result;
   } finally {
-    await client.query("ROLLBACK");
+    await client.query(end);
     client.release();
   }
 }
@@ -121,7 +125,7 @@ describe("the shared migrations", () => {
 describe("tenant schemas", () => {
   it("are made, migrated and registered by provisionTenantSchema, and a repeat changes nothing", async () => {
     const id = tenant(1);
-    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql"]);
+    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql"]);
     await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual([]);
 
     expect(await tables(tenantSchemaName(id))).toEqual(["deposits", "schema_migrations", "withdrawals"]);
@@ -173,7 +177,29 @@ describe("tenant schemas", () => {
     await Promise.all([migrateTenantSchema(pool, id, NOW, logger), migrateTenantSchema(pool, id, NOW, logger)]);
     await Promise.all([runMigrations(pool, logger), runMigrations(pool, logger)]);
 
-    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(1);
+    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(2);
+  });
+
+  it("get the correlation id column at the next start when they were made before it, and their rows stay readable without one", async () => {
+    const id = tenant(5);
+    await migrateTenantSchema(pool, id, NOW, logger, { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
+    await inTenant(
+      id,
+      async (client) => {
+        expect(await depositAccepted(client, { user_id: "early", idempotency_key: "early-deposit" })).toBe(true);
+        expect(await withdrawalAccepted(client, { user_id: "early", idempotency_key: "early-withdrawal" })).toBe(true);
+      },
+      true,
+    );
+
+    const report = await runMigrations(pool, logger);
+
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql"]);
+    await inTenant(id, async (client) => {
+      await expect(depositRepository(client, id).findByIdempotencyKey("early", "early-deposit")).resolves.toMatchObject({ tenantId: id, amount: 500, correlationId: null });
+      await expect(withdrawalRepository(client, id).findByIdempotencyKey("early", "early-withdrawal")).resolves.toMatchObject({ tenantId: id, amount: 500, correlationId: null });
+      expect(await depositAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
+    });
   });
 });
 
@@ -182,6 +208,19 @@ describe("the tenant tables' constraints", () => {
     await inTenant(tenant(1), async (client) => {
       for (const amount of [1, 1_000_000]) expect(await depositAccepted(client, { amount }), String(amount)).toBe(true);
       for (const amount of [0, -5, 1_000_001]) expect(await depositAccepted(client, { amount }), String(amount)).toBe(false);
+    });
+  });
+
+  it("take a correlation id of 1 to 128 characters, or none for a row from before it was kept", async () => {
+    await inTenant(tenant(1), async (client) => {
+      for (const correlation_id of [null, "c", "c".repeat(128)]) {
+        expect(await depositAccepted(client, { correlation_id }), String(correlation_id)).toBe(true);
+        expect(await withdrawalAccepted(client, { correlation_id }), String(correlation_id)).toBe(true);
+      }
+      for (const correlation_id of ["", "c".repeat(129)]) {
+        expect(await depositAccepted(client, { correlation_id }), correlation_id).toBe(false);
+        expect(await withdrawalAccepted(client, { correlation_id }), correlation_id).toBe(false);
+      }
     });
   });
 
