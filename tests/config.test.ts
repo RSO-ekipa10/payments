@@ -33,6 +33,7 @@ describe("loadConfig", () => {
       appEnv: "production",
       isLocal: false,
       port: 8080,
+      metricsPort: 9464,
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
@@ -123,6 +124,23 @@ describe("loadConfig", () => {
     ["STREAM_MAX_AGE_DAYS", "366"],
   ])("refuses %s=%s", (name, value) => {
     expect(problemsOf({ ...production, [name]: value })).toEqual([expect.stringContaining(name)]);
+  });
+
+  it("puts the metrics listener on 9464 unless METRICS_PORT says otherwise, in production and locally", () => {
+    expect(loadConfig(production).metricsPort).toBe(9464);
+    expect(loadConfig({ APP_ENV: "local" }).metricsPort).toBe(9464);
+    expect(loadConfig({ ...production, METRICS_PORT: "9100" })).toMatchObject({ port: 8080, metricsPort: 9100 });
+    for (const value of ["0", "65536", "9464.5", "metrics"]) {
+      expect(problemsOf({ ...production, METRICS_PORT: value }), value).toEqual(["METRICS_PORT must be an integer from 1 to 65535"]);
+    }
+  });
+
+  it("refuses the same port for the API and the metrics, whichever of the two was moved", () => {
+    const same = ["METRICS_PORT must differ from PORT (the API port never serves /metrics)"];
+    expect(problemsOf({ ...production, METRICS_PORT: "8080" })).toEqual(same);
+    expect(problemsOf({ ...production, PORT: "9464" })).toEqual(same);
+    expect(problemsOf({ ...production, PORT: "7000", METRICS_PORT: "7000" })).toEqual(same);
+    expect(loadConfig({ ...production, PORT: "9464", METRICS_PORT: "8080" })).toMatchObject({ port: 9464, metricsPort: 8080 });
   });
 
   it("limits the drain delay to what fits the chart's 30 seconds", () => {

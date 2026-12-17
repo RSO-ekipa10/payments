@@ -7,6 +7,7 @@
     "image",
     "replicaCount",
     "service",
+    "metrics",
     "existingSecret",
     "env",
     "runtime",
@@ -66,13 +67,40 @@
         }
       }
     },
+    "metrics": {
+      "type": "object",
+      "description": "The port of GET /metrics; the templates refuse the value of service.port.",
+      "additionalProperties": false,
+      "required": [
+        "port"
+      ],
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "podAnnotations": {
+      "type": "object",
+      "description": "Extra Pod annotations. The prometheus.io/* ones come from metrics.port; a second copy here would be a duplicate key.",
+      "propertyNames": {
+        "not": {
+          "pattern": "^prometheus\\.io/"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "existingSecret": {
       "type": "string",
       "minLength": 1
     },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret. The runtime keys belong in runtime: set here, the environment would win over the watched file and freeze them.",
+      "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret, and the two ports have values of their own. The runtime keys belong in runtime: set here, the environment would win over the watched file and freeze them.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
@@ -82,6 +110,7 @@
             "WEBHOOK_SECRET",
             "KEYCLOAK_CLIENT_SECRET",
             "PORT",
+            "METRICS_PORT",
             "RUNTIME_CONFIG_DIR",
             "FORCE_PAYOUT_FAILURE"
           ]
@@ -170,6 +199,20 @@
           "minProperties": 1,
           "additionalProperties": {
             "type": "string"
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Who may reach the metrics port: every Pod of this namespace, where Prometheus runs.",
+          "additionalProperties": false,
+          "required": [
+            "namespace"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+            }
           }
         }
       }

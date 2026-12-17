@@ -8,6 +8,7 @@ import { FakePaymentProvider } from "./adapters/memory/fake-provider.js";
 import { FakeTrading } from "./adapters/memory/fake-trading.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
@@ -25,6 +26,7 @@ import { createUseCases } from "./usecases/application.js";
 import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "./usecases/consumers.js";
 import type { EventPublisher, Logger, PaymentProvider, PaymentsDeps, Store, Trading } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
+import { tenantOfRequest } from "./web/auth.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
 
@@ -154,8 +156,12 @@ async function main(): Promise<void> {
   // True from the first SIGTERM on; the readiness probe reads it.
   let shuttingDown = false;
 
+  // The pool's gauges come with a database; the memory store has no pool to report.
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
+
   const app = buildApp({
     logger,
+    metrics,
     auth: {
       issuer: config.auth.issuer,
       audience: config.auth.audience,
@@ -167,6 +173,11 @@ async function main(): Promise<void> {
     useCases,
     webhook: { secret: config.provider?.webhookSecret ?? null, nowSeconds: () => Math.floor(Date.now() / 1000) },
   });
+
+  // A listener of its own: the API port, which the gateway routes to, never serves /metrics.
+  const metricsServer = await startMetricsServer(metrics.registry, { port: config.metricsPort });
+  logger.info({ port: metricsServer.port }, "Serving GET /metrics");
+
   await app.listen({ host: "0.0.0.0", port: config.port });
   consumer?.start();
   relay.start();
@@ -178,8 +189,10 @@ async function main(): Promise<void> {
       drain: () => {
         shuttingDown = true;
       },
+      // The API first: a scrape that comes while it closes still reads the requests that were in flight.
       closeServer: async () => {
         await app.close();
+        await metricsServer.close();
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {

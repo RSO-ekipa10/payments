@@ -1,3 +1,6 @@
+{{- if eq (int .Values.metrics.port) (int .Values.service.port) }}
+{{- fail "metrics.port and service.port must differ: /metrics is never served on the API port" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,6 +9,7 @@ metadata:
     {{- include "payments.labels" . | nindent 4 }}
 data:
   PORT: {{ .Values.service.port | quote }}
+  METRICS_PORT: {{ .Values.metrics.port | quote }}
   # Where the second ConfigMap (runtime-configmap.yaml) is mounted.
   RUNTIME_CONFIG_DIR: {{ include "payments.runtimeDir" . | quote }}
   {{- range $key, $value := .Values.env }}
