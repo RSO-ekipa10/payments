@@ -45,7 +45,7 @@ export const inCorrelationOf = (record: { correlationId: string | null }, trigge
   correlationId: record.correlationId ?? trigger.correlationId,
 });
 
-/** The outbox row of an event, written in the transaction of the change it reports (REL-01). */
+/** The outbox row of an event, written in the transaction of the change it reports. */
 export const outboxMessage = (name: EventName, event: CloudEvent<unknown>, aggregateId: string, now: Date): OutboxMessage => ({
   id: event.id,
   aggregateId,

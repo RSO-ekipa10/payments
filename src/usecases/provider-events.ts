@@ -7,7 +7,7 @@ import type { Caller, PaymentsDeps, ProviderCheckoutSession, ProviderPayout, Ten
 import { providerUnavailable } from "./support.js";
 import { payoutVerdictOf, settleWithdrawal } from "./withdrawals.js";
 
-// The provider's webhook (FL-B step 3, FL-C step 5). An event only says which object changed: the object is read back
+// The provider's webhook, for deposits and payouts. An event only says which object changed: the object is read back
 // from the provider and the state it has now decides, so a repeated, late or reordered event changes nothing. The ids
 // in its metadata name the deposit or withdrawal; they count only after the signature check (the web layer's) and the
 // read-back, and only when the amount and the owner match. The event id is stored in the transaction of the change.

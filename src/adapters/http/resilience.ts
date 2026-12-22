@@ -11,8 +11,8 @@ import {
   wrap,
 } from "cockatiel";
 
-// Every outgoing HTTP call goes through one of these policies (REL-04): a timeout per attempt, retries with exponential
-// backoff and jitter for what may pass soon, and a circuit breaker. Each remote side gets a policy of its own, so the
+// Every outgoing HTTP call goes through one of these policies: a timeout per attempt, retries with exponential backoff
+// and jitter for what may pass soon, and a circuit breaker. Each remote side gets a policy of its own, so the
 // provider being down never opens the circuit in front of another service.
 
 export interface ResilienceSettings {

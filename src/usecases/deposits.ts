@@ -33,7 +33,7 @@ async function earlierDeposit(repos: TenantRepositories, caller: TenantCaller, k
 }
 
 /**
- * Starts a deposit (FL-B step 1) in three parts, and no transaction is open while the provider is asked:
+ * Starts a deposit in three parts, and no transaction is open while the provider is asked:
  * 1. the pending deposit is stored and committed;
  * 2. the provider makes a checkout session, with the deposit id as Idempotency-Key, so asking again is harmless;
  * 3. the session goes onto the deposit in a short transaction of its own.
@@ -125,8 +125,8 @@ export function depositVerdictOf(status: CheckoutSessionStatus): DepositVerdict 
 }
 
 /**
- * Ends a pending deposit and writes its event in the same transaction (REL-01). `trigger` is what the event was caused
- * by; its correlation id is the deposit's own request's.
+ * Ends a pending deposit and writes its event in the same transaction, so neither exists without the other. `trigger`
+ * is what the event was caused by; its correlation id is the deposit's own request's.
  */
 export async function settleDeposit(repos: TenantRepositories, deps: Pick<UseCaseDeps, "ids">, deposit: Deposit, verdict: DepositVerdict, trigger: Caller, now: Date): Promise<Deposit> {
   const context = eventContext(deps, inCorrelationOf(deposit, trigger), now);
