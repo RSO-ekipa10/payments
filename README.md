@@ -56,6 +56,9 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   than `MAX_EVENT_LOOP_DELAY_MS`. Nothing was stored or sent, and the provider sends a refused webhook again. A request
   counts from the moment its body has arrived, so a client that never sends one holds no place. The probes are never
   refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
+- `429` `tenant_busy` with `Retry-After`: `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` requests of the caller's organization are in
+  progress. Nothing was stored or sent. The other places stay free, so one busy organization cannot shut out the rest;
+  the provider's webhook belongs to no organization and counts only towards the limit above.
 
 ## Flows
 
@@ -191,6 +194,7 @@ then keeps data in memory and logs events.
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have no limit, and a new tenant's schema waits for them for up to 50 s |
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
+| `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | no | How many of those may belong to one organization; one more is answered `429` (half of them; 1 to `MAX_REQUESTS_IN_FLIGHT`) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |

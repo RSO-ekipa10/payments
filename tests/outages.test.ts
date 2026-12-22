@@ -203,7 +203,7 @@ describe("the running service while its neighbours fail", () => {
 
   it("answers 503 while the database hangs or is gone, refuses what is over the limit at once, never a probe, and recovers", async () => {
     const postgres = await database();
-    const { get } = await start({ ...postgres.settings, DATABASE_STATEMENT_TIMEOUT_MS: "2000", MAX_REQUESTS_IN_FLIGHT: "2" });
+    const { get } = await start({ ...postgres.settings, DATABASE_STATEMENT_TIMEOUT_MS: "2000", MAX_REQUESTS_IN_FLIGHT: "2", MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "2" });
     // It answers that it has no such tenant.
     expect(await get(SOME_DEPOSIT)).toMatchObject({ code: "tenant_not_ready" });
     expect(postgres.parameters.at(-1)).toMatchObject({ statement_timeout: "2000", idle_in_transaction_session_timeout: "10000" });

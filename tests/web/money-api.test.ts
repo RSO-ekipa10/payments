@@ -159,6 +159,28 @@ describe("POST /v1/deposits", () => {
     h.provider.createCheckoutSession = create;
     expect((await post("/v1/deposits", { key: "refused" })).status).toBe(201);
   });
+
+  it("answers 429 to an organization with its share in progress, storing nothing, and serves the others", async () => {
+    await h.app.close();
+    h = await createHarness({ load: { maxInFlight: 2 } });
+    let answer: () => void = () => undefined;
+    const create = h.provider.createCheckoutSession.bind(h.provider);
+    h.provider.createCheckoutSession = async (input) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return create(input);
+    };
+    const slow = post("/v1/deposits", { key: "slow" });
+    await vi.waitFor(() => expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toHaveLength(1));
+
+    const refused = await post("/v1/deposits", { key: "refused", token: { ...trader, sub: "user-2" } });
+    expect(refused).toMatchObject({ status: 429, headers: { "retry-after": "2" }, body: { code: "tenant_busy" } });
+    expect(responseErrors("/v1/deposits", "post", 429, refused.body)).toEqual([]);
+    expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toHaveLength(1);
+    expect(await get("/v1/deposits/018f3c1e-7a00-7000-8000-000000000404", { ...trader, organization: [TENANT_B] })).toMatchObject({ status: 404 });
+
+    answer();
+    expect((await slow).status).toBe(201);
+  });
 });
 
 describe("GET /v1/deposits/{id}", () => {

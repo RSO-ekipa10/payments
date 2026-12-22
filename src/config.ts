@@ -60,7 +60,7 @@ export interface Config {
   /** The longest one statement may take, waits for a lock included. */
   databaseStatementTimeoutMs: number;
   /** When the service refuses requests at the door: too many in progress, or an event loop that lags this much. */
-  load: { maxInFlight: number; maxEventLoopDelayMs: number };
+  load: { maxInFlight: number; maxInFlightPerTenant: number; maxEventLoopDelayMs: number };
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
   provider: ProviderConfig | null;
@@ -222,6 +222,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The gateway routes to the API port, so /metrics must not be reachable there; and two listeners need two ports.
   if (metricsPort === port) problems.push("METRICS_PORT must differ from PORT (the API port never serves /metrics)");
 
+  const maxInFlight = integer("MAX_REQUESTS_IN_FLIGHT", 100, 1, 10_000);
   const config: Config = {
     appEnv,
     isLocal,
@@ -232,7 +233,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     databaseStatementTimeoutMs: integer("DATABASE_STATEMENT_TIMEOUT_MS", 5000, 100, 60_000),
     load: {
-      maxInFlight: integer("MAX_REQUESTS_IN_FLIGHT", 100, 1, 10_000),
+      maxInFlight,
+      maxInFlightPerTenant: integer("MAX_REQUESTS_IN_FLIGHT_PER_TENANT", Math.ceil(maxInFlight / 2), 1, maxInFlight),
       maxEventLoopDelayMs: integer("MAX_EVENT_LOOP_DELAY_MS", 500, 20, 10_000),
     },
     natsUrl,
