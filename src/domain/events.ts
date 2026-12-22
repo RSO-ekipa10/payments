@@ -2,7 +2,7 @@ import type { DepositFailureReason } from "./deposit.js";
 import type { WithdrawalFailureReason } from "./withdrawal.js";
 
 // Integration events: CloudEvents 1.0 in structured JSON, as contracts/asyncapi.yaml describes them. They carry ids and
-// amounts (EUR cents), never a name or an e-mail address (DM-14).
+// amounts (EUR cents), never a name or an e-mail address: audit stores every event with its data.
 export const EVENT_SOURCE = "/chance/payments";
 export const SUBJECT_PREFIX = "chance.payments";
 

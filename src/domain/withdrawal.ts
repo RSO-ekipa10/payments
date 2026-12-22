@@ -2,7 +2,7 @@ import { parseAmount } from "./amount.js";
 import { DomainError } from "./errors.js";
 import { LAST_ERROR_MAX_LENGTH, toStorableText } from "./text.js";
 
-// The withdrawal saga (FL-C):
+// The withdrawal saga:
 //   requested -> debited -> paid_out
 //   requested -> rejected
 //   debited   -> failed  -> refunded

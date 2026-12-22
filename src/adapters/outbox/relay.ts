@@ -25,7 +25,7 @@ export interface RunResult {
 }
 
 /**
- * The relay of the transactional outbox (REL-01, ADR-031). Each poll claims a batch of unpublished rows in one
+ * The relay of the transactional outbox (ADR-031). Each poll claims a batch of unpublished rows in one
  * transaction, publishes them oldest first and marks each one published. With several replicas only one relay gets
  * rows at a time: the claim of the others comes back empty until its transaction ends, so the order holds across
  * instances too. The first failed publish ends the batch, so a later event never overtakes an earlier one: the row

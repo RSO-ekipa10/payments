@@ -44,7 +44,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 
 ## Flows
 
-**Deposit (FL-B):** `pending` -> `succeeded`, or `failed` with a reason.
+**Deposit:** `pending` -> `succeeded`, or `failed` with a reason.
 - The buyer pays on the provider's page. The provider then posts a thin, signed webhook, and payments reads the
   session back: the state it reads decides, never the event's type.
 - If that webhook is lost, a background job reads the session back itself. It looks after 1, 2, 5 and 10 minutes,
@@ -54,7 +54,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - A deposit whose request never reached the provider gets its session from the job (same Idempotency-Key). If it
   still has none after 30 minutes, it fails with `provider_unavailable`: the buyer never had a link.
 
-**Withdrawal (FL-C, a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
+**Withdrawal (a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
 withdrawal id) -> `paid_out`.
 - `rejected`: trading answered too few credits, or its circuit was open before anything was sent.
 - `debited` -> `failed` -> `refunded`: the payout fails, `WithdrawalFailed` asks trading for the credits back, and

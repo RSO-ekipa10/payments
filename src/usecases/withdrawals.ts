@@ -68,8 +68,8 @@ export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, wi
 }
 
 /**
- * Requests a withdrawal (FL-C steps 1 to 3): the withdrawal is committed as requested before trading hears of it, then
- * trading debits the credits (idempotent by the withdrawal id), and its answer is stored in a second transaction.
+ * Requests a withdrawal, up to trading's debit: it is committed as requested before trading hears of it, then trading
+ * debits the credits (idempotent by the withdrawal id), and its answer is stored in a second transaction.
  * Debited, or no final answer: the caller follows the status link. Too few credits, or trading's circuit was open: the
  * stored withdrawal is rejected, and InsufficientCredits or TradingUnavailable names it.
  */
@@ -134,9 +134,9 @@ export function payoutVerdictOf(status: PayoutStatus): PayoutVerdict | null {
 }
 
 /**
- * Ends a debited withdrawal and writes its event in the same transaction (REL-01), caused by `trigger` but correlated
+ * Ends a debited withdrawal and writes its event in the same transaction, caused by `trigger` but correlated
  * with the withdrawal's own request, like trading's debit. A failed one also logs a warning that starts with
- * "WithdrawalFailed": the log alert (REQ-19) matches that text, so it fires without trading's help.
+ * "WithdrawalFailed": the log alert matches that text, so it fires without trading's help.
  */
 export async function settleWithdrawal(
   repos: TenantRepositories,

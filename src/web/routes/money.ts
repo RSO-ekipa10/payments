@@ -15,7 +15,7 @@ const callerOf = (request: FastifyRequest): TenantCaller => ({
 });
 
 /**
- * The money API of a trader or tenant admin (plan 6.6): deposits and withdrawals. The hook checks the token, the role
+ * The money API of a trader or tenant admin: deposits and withdrawals. The hook checks the token, the role
  * and the tenant before the body is parsed; another user's or tenant's resource answers 404 from the use case.
  */
 export function registerMoneyRoutes(app: FastifyInstance, useCases: UseCases, auth: AuthOptions): void {
