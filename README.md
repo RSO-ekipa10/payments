@@ -41,6 +41,10 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - Errors are RFC 9457 problems whose `code` names the problem. What the HTTP layer refuses by itself has codes of its
   own: `413` `payload_too_large` (a body over 16 KiB), `415` `unsupported_media_type` (a body of a media type the
   service does not read, a form for example) and `414` `uri_too_long` (an id over 100 characters).
+- `503` `identity_provider_unavailable` with `Retry-After`: the identity provider's signing keys cannot be fetched and
+  none fetched in the last hour are at hand, so no token can be checked. The token may be fine, so it is no `401`. The
+  keys are fetched again after 10 minutes; while that fails, the last ones stand in (`src/web/signing-keys.ts`), and an
+  outage of the identity provider refuses only a token signed with a key they lack.
 
 ## Flows
 
