@@ -275,6 +275,8 @@ docker compose up -d --build  # PostgreSQL, NATS, the mock provider (from ../pay
 helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/values-prod.yaml | kubeconform -strict
 ```
 
+The pipeline runs the integration tests on every pull request too.
+
 `tests/outages.test.ts` starts the service itself (`src/main.ts`) while its neighbours hang, fail or come late: the
 database, NATS, Keycloak, trading and the provider are small servers on local ports, so it needs no Docker. A deposit and
 a withdrawal have to come to their end there, and every limit and timeout has to arrive from its setting.
