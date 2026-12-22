@@ -8,9 +8,10 @@ import { RecordingLogger, TENANT_A } from "../support/harness.js";
 
 /**
  * The driver's pool over connections without a server; `connections` holds every one it made. A connection is lost right
- * after a statement that matches `loseAfter`, or when a test calls lose().
+ * after a statement that matches `loseAfter`, or when a test calls lose(). A statement that contains a key of `failures`
+ * fails with that text.
  */
-function poolWithoutServer(loseAfter?: RegExp) {
+function poolWithoutServer(loseAfter?: RegExp, failures: Record<string, string> = {}) {
   const connections: Connection[] = [];
 
   /** What the pool uses of pg's client. A lost one emits errors, which throw when nobody listens, and runs nothing more. */
@@ -32,6 +33,8 @@ function poolWithoutServer(loseAfter?: RegExp) {
       if (!this._queryable) return Promise.reject(new Error("Client has encountered a connection error and is not queryable"));
       this.statements.push(statement);
       if (loseAfter?.test(statement)) this.lose();
+      const failure = Object.entries(failures).find(([part]) => statement.includes(part));
+      if (failure !== undefined) return Promise.reject(new Error(failure[1]));
       const rows = statement.startsWith("SELECT 1 FROM shared.tenant_registry") ? [{}] : [];
       return Promise.resolve({ rows, rowCount: rows.length });
     }
@@ -80,6 +83,12 @@ describe("a database connection that is lost while it is in use", () => {
     expect(pool.totalCount).toBe(0);
   });
 
+  it("does not hide why the migrations failed when the lock cannot be given back either", async () => {
+    const { pool } = poolWithoutServer(undefined, { "CREATE SCHEMA": "permission denied", pg_advisory_unlock: "Query read timeout" });
+
+    await expect(runMigrations(pool, new RecordingLogger())).rejects.toThrow("permission denied");
+  });
+
   it("fails the migration of one tenant", async () => {
     const { pool } = poolWithoutServer(/pg_advisory_xact_lock/);
 
@@ -111,6 +120,16 @@ describe("a database that says nothing any more", () => {
 
     expect(databaseUnavailable(silence)).toBe(true);
     expect(connections[0]?.statements).toEqual(["BEGIN"]);
+    expect(pool.totalCount).toBe(0);
+  });
+
+  it("costs the connection when the rollback gets no answer, and what went wrong before it is reported", async () => {
+    const { pool, connections } = poolWithoutServer(undefined, { ROLLBACK: "Query read timeout" });
+    const refusal = new Error("the withdrawal is gone");
+
+    await expect(new PostgresStore(pool).transaction(() => Promise.reject(refusal))).rejects.toBe(refusal);
+
+    expect(connections[0]?.statements).toEqual(["BEGIN", "ROLLBACK"]);
     expect(pool.totalCount).toBe(0);
   });
 

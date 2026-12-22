@@ -132,8 +132,8 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directories: 
         if (applied.length > 0) report.tenants[schema] = applied;
       }
     } finally {
-      // The pool gets the connection back without the lock.
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
+      // Without a connection there is no lock either, and the error that ended the migrations is the one to report.
+      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]).catch(() => undefined);
     }
     return report;
   });
