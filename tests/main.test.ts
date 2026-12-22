@@ -12,6 +12,7 @@ describe("src/main.ts", () => {
   it("gives each client of another service the outgoing policy and that service's timeout", () => {
     expect(main).toContain("new PaymentProviderClient({ ...config.outgoing, timeoutMs: config.timeouts.providerMs, ");
     expect(main).toContain("new TradingClient({ ...config.outgoing, timeoutMs: config.timeouts.tradingMs, ");
+    expect(main).toContain("new ClientCredentialsToken({ breakerOpenMs: config.outgoing.breakerOpenMs, timeoutMs: config.timeouts.keycloakMs, ");
   });
 
   it("gives the application the limits of the entrance and tells it a database that is away from a bug", () => {

@@ -66,7 +66,7 @@ export interface Config {
   provider: ProviderConfig | null;
   trading: TradingConfig | null;
   /** The longest one HTTP attempt may take, by who is called. */
-  timeouts: { providerMs: number; tradingMs: number };
+  timeouts: { providerMs: number; tradingMs: number; keycloakMs: number };
   /** Retries, circuit and concurrency limit of the calls to each of them (src/adapters/http/resilience.ts). */
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   checkout: CheckoutConfig;
@@ -241,6 +241,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     timeouts: {
       providerMs: integer("PROVIDER_TIMEOUT_MS", 3000, 100, 60_000),
       tradingMs: integer("TRADING_TIMEOUT_MS", 3000, 100, 60_000),
+      keycloakMs: integer("KEYCLOAK_TIMEOUT_MS", 3000, 100, 60_000),
     },
     outgoing: {
       attempts: integer("OUTGOING_ATTEMPTS", 3, 1, 10),

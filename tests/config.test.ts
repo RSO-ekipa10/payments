@@ -39,7 +39,7 @@ describe("loadConfig", () => {
       databasePoolMax: 5,
       databaseStatementTimeoutMs: 5000,
       load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
-      timeouts: { providerMs: 3000, tradingMs: 3000 },
+      timeouts: { providerMs: 3000, tradingMs: 3000, keycloakMs: 3000 },
       outgoing: { attempts: 3, retryInitialMs: 250, retryMaxMs: 2000, budgetMs: 6000, breakerOpenMs: 10_000, maxConcurrent: 10 },
       localTenantIds: [],
       forcePayoutFailure: false,
@@ -118,6 +118,7 @@ describe("loadConfig", () => {
       ...production,
       PROVIDER_TIMEOUT_MS: "2000",
       TRADING_TIMEOUT_MS: "1500",
+      KEYCLOAK_TIMEOUT_MS: "1000",
       OUTGOING_ATTEMPTS: "2",
       OUTGOING_RETRY_INITIAL_MS: "50",
       OUTGOING_RETRY_MAX_MS: "500",
@@ -126,7 +127,7 @@ describe("loadConfig", () => {
       OUTGOING_CONCURRENCY: "4",
     };
     expect(loadConfig(env)).toMatchObject({
-      timeouts: { providerMs: 2000, tradingMs: 1500 },
+      timeouts: { providerMs: 2000, tradingMs: 1500, keycloakMs: 1000 },
       outgoing: { attempts: 2, retryInitialMs: 50, retryMaxMs: 500, budgetMs: 0, breakerOpenMs: 5000, maxConcurrent: 4 },
     });
   });

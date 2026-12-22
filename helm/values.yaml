@@ -51,12 +51,14 @@ env:
   TRADING_BASE_URL: http://trading:8081
   KEYCLOAK_TOKEN_URL: http://identity:8080/realms/chance/protocol/openid-connect/token
   KEYCLOAK_CLIENT_ID: payments
-  # One attempt of a call to the provider and to trading.
+  # One attempt of a call to the provider and to trading, and one request for trading's service token, which comes before
+  # the attempt when none is cached.
   PROVIDER_TIMEOUT_MS: "3000"
   TRADING_TIMEOUT_MS: "3000"
+  KEYCLOAK_TIMEOUT_MS: "3000"
   # For the provider and trading each: calls at the same time, attempts and the pauses between them, the time after which
-  # no attempt starts any more, and how long an open circuit refuses calls. Keep the budget plus one timeout under the
-  # 30 s after which the gateway gives up and the debit job takes over a withdrawal.
+  # no attempt starts any more, and how long an open circuit refuses calls (Keycloak's too). Keep the budget plus the
+  # timeouts under the 30 s after which the gateway gives up and the debit job takes over a withdrawal.
   OUTGOING_CONCURRENCY: "10"
   OUTGOING_ATTEMPTS: "3"
   OUTGOING_RETRY_INITIAL_MS: "250"

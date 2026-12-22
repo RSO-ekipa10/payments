@@ -104,6 +104,11 @@ from the outside in:
    `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once; after that two trial calls have to pass.
 4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS` or `TRADING_TIMEOUT_MS`; it ends the request itself.
 
+The service token for trading comes from the cache or, when it is about to expire, from Keycloak before the attempt. All
+debits share that one request, which has `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's own. So a Keycloak that is
+slow or down never opens trading's circuit, and trading is asked again with the first token there is. Without one the
+withdrawal stays `requested` for the job, or is `rejected` at once while Keycloak's circuit is open.
+
 Every attempt that creates something carries the deposit's or withdrawal's id as its `Idempotency-Key`, and so does the
 job that goes on with it later: the other side makes one checkout session, one debit and one payout, however often it is
 asked. The gateway never repeats a request, so attempts do not multiply.
@@ -189,7 +194,7 @@ then keeps data in memory and logs events.
 | `TRADING_BASE_URL` | no | Trading's base URL for the debit; the chart uses `http://trading:8081`, trading's internal port. Set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |
-| `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
+| `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
 | `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (10; 1 to 1000) |
 | `OUTGOING_ATTEMPTS` | no | Attempts per call, the first one included (3; 1 to 10) |
 | `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | no | The first and the longest pause between attempts (250 and 2000; 1 to 10000 and 1 to 60000) |

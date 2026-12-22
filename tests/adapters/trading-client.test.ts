@@ -1,4 +1,6 @@
+import { BrokenCircuitError } from "cockatiel";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { UnexpectedStatus } from "../../src/adapters/http/resilience.js";
 import { ClientCredentialsToken } from "../../src/adapters/keycloak/client-credentials-token.js";
 import type { TokenSource } from "../../src/adapters/keycloak/client-credentials-token.js";
 import { TradingClient } from "../../src/adapters/trading/trading-client.js";
@@ -160,5 +162,42 @@ describe("TradingClient", () => {
     debitReplies = [500, 500, 500].map((status) => ({ status, json: {} }));
     expect((await trading({ attempts: 3, breakerAfter: 2, breakerOpenMs: 60_000 }).debit(debit)).kind).toBe("unknown");
     expect(debitCalls()).toHaveLength(2);
+  });
+
+  describe("without a service token", () => {
+    /** A token source that fails like this until it is `up`. */
+    function tokensFailing(error: Error) {
+      const source = { up: false, asked: 0, token: () => ((source.asked += 1), source.up ? Promise.resolve("svc") : Promise.reject(error)), forget: () => undefined };
+      return source;
+    }
+
+    it("tries again for a token within one debit, and never counts Keycloak's failures toward trading's circuit", async () => {
+      const source = tokensFailing(new UnexpectedStatus(503, null, "from the token endpoint"));
+      const client = trading({ tokens: source, breakerAfter: 1, breakerOpenMs: 60_000 });
+      expect(await client.debit(debit)).toEqual({ kind: "unknown", reason: "no service token: UnexpectedStatus: HTTP 503: from the token endpoint" });
+      expect(source.asked).toBe(3);
+      expect(server.received).toEqual([]);
+
+      source.up = true;
+      expect(await client.debit(debit)).toEqual({ kind: "debited" });
+    });
+
+    it("does not take the time a token needs from trading's own timeout", async () => {
+      const slow: TokenSource = { token: () => new Promise((resolve) => setTimeout(() => resolve("svc"), 150)), forget: () => undefined };
+      expect(await trading({ tokens: slow, timeoutMs: 100, attempts: 1 }).debit(debit)).toEqual({ kind: "debited" });
+    });
+
+    it("does not repeat a refusal of the client itself, which needs a fix", async () => {
+      const source = tokensFailing(new UnexpectedStatus(401, null, "from the token endpoint"));
+      expect((await trading({ tokens: source }).debit(debit)).kind).toBe("unknown");
+      expect(source.asked).toBe(1);
+    });
+
+    it("says not_sent at once while Keycloak's circuit is open", async () => {
+      const source = tokensFailing(new BrokenCircuitError());
+      expect(await trading({ tokens: source }).debit(debit)).toEqual({ kind: "not_sent", reason: "no service token: circuit open" });
+      expect(source.asked).toBe(1);
+      expect(server.received).toEqual([]);
+    });
   });
 });

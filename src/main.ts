@@ -103,7 +103,7 @@ async function main(): Promise<void> {
   let trading: Trading;
   if (config.trading !== null) {
     const { baseUrl, tokenUrl, clientId, clientSecret } = config.trading;
-    const tokens = new ClientCredentialsToken({ tokenUrl, clientId, clientSecret });
+    const tokens = new ClientCredentialsToken({ breakerOpenMs: config.outgoing.breakerOpenMs, timeoutMs: config.timeouts.keycloakMs, tokenUrl, clientId, clientSecret });
     trading = new TradingClient({ ...config.outgoing, timeoutMs: config.timeouts.tradingMs, baseUrl, tokens });
   } else {
     logger.warn({}, "TRADING_BASE_URL is not set: an in-memory trading stands in (APP_ENV=local)");
