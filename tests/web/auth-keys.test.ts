@@ -9,7 +9,7 @@ import { createLogger } from "../../src/logger.js";
 import { createUseCases } from "../../src/usecases/application.js";
 import { buildApp } from "../../src/web/app.js";
 import { signingKeys } from "../../src/web/signing-keys.js";
-import { addProbeRoutes, createCore, createHarness } from "../support/harness.js";
+import { NEVER_BUSY, addProbeRoutes, createCore, createHarness } from "../support/harness.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 
 // Signing keys that cannot be fetched are the identity provider's outage, not a wrong token: 503 with Retry-After,
@@ -127,6 +127,7 @@ describe("the resolver of production against a local key server", () => {
       logger: createLogger("silent", sink),
       auth,
       health: { ping: () => Promise.resolve(), isDraining: () => false },
+      load: NEVER_BUSY,
       useCases: createUseCases(createCore().deps),
       webhook: { secret: null, nowSeconds: () => 0 },
     });
@@ -138,7 +139,7 @@ describe("the resolver of production against a local key server", () => {
   async function call(options: { handler: Handler; token?: (keys: Awaited<typeof keysPromise>) => Promise<string>; jwksUrl?: string; timeoutMs?: number }) {
     const keys = await keysPromise;
     handler = options.handler;
-    const app = await appOver(signingKeys(new URL(options.jwksUrl ?? url), { timeoutMs: options.timeoutMs ?? 1000 }));
+    const app = await appOver(signingKeys(new URL(options.jwksUrl ?? url), { timeoutMs: options.timeoutMs ?? 5000 }));
     try {
       const token = await (options.token ?? ((k) => k.sign({ sub: "remote-user" })))(keys);
       const response = await app.inject({ method: "GET", url: "/_probe/whoami", headers: { authorization: `Bearer ${token}` } });

@@ -409,9 +409,9 @@ components:
       description: |
         Try again after `Retry-After`. Codes: `tenant_not_ready` (the tenant's schema does not exist yet),
         `provider_unavailable` (the payment provider is down, too slow or has too many of our calls already),
-        `trading_unavailable` (nothing could be sent to trading; the withdrawal was rejected), `identity_provider_unavailable` (the identity provider's signing
-        keys cannot be fetched and none from the last hour are at hand, so the token cannot be checked; a wrong token is
-        a `401`), `database_unavailable` (the service's database is out of reach or too busy; a deposit or withdrawal may
+        `trading_unavailable` (nothing could be sent to trading; the withdrawal was rejected), `identity_provider_unavailable` (the token's
+        signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine, a wrong one
+        is a `401`), `database_unavailable` (the service's database is out of reach or too busy; a deposit or withdrawal may
         have been stored all the same, so repeat a `POST` with the same `Idempotency-Key`), `overloaded` (too many
         requests in progress; this one was refused before anything happened).
       headers:

@@ -128,9 +128,12 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
   });
 }
 
+/** For the tests of anything else: on a busy machine the test itself makes the event loop lag. */
+export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
+
 /**
  * The web application with real JWT verification against a local key. It records metrics only when given `metrics`, and
- * takes the default number of requests at a time unless given `load`.
+ * takes the default number of requests at a time unless given `load`; it never refuses one for a lagging event loop.
  */
 export async function createHarness(options: { probes?: boolean } & Pick<WebDeps, "metrics" | "load"> = {}) {
   const core = createCore();
@@ -159,7 +162,7 @@ export async function createHarness(options: { probes?: boolean } & Pick<WebDeps
     useCases: createUseCases(core.deps),
     webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
     metrics: options.metrics,
-    load: options.load,
+    load: { ...NEVER_BUSY, ...options.load },
   });
   if (options.probes) addProbeRoutes(app, auth);
   await app.ready();
