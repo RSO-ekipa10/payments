@@ -38,6 +38,7 @@ describe("loadConfig", () => {
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
       databaseStatementTimeoutMs: 5000,
+      load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
       localTenantIds: [],
       forcePayoutFailure: false,
       runtimeKeysFromEnv: [],
@@ -119,6 +120,8 @@ describe("loadConfig", () => {
   it.each([
     ["DATABASE_STATEMENT_TIMEOUT_MS", "0"],
     ["DATABASE_STATEMENT_TIMEOUT_MS", "60001"],
+    ["MAX_REQUESTS_IN_FLIGHT", "0"],
+    ["MAX_EVENT_LOOP_DELAY_MS", "19"],
     ["OUTBOX_POLL_MS", "49"],
     ["OUTBOX_POLL_MS", "60001"],
     ["JOB_POLL_MS", "49"],

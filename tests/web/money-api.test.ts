@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaymentProviderUnavailable } from "../../src/usecases/errors.js";
 import { responseErrors } from "../support/contracts.js";
 import { TENANT_A, TENANT_B, createHarness } from "../support/harness.js";
@@ -134,6 +134,30 @@ describe("POST /v1/deposits", () => {
     expect(response.body).toMatchObject({ code: "provider_unavailable" });
     expect(responseErrors("/v1/deposits", "post", 503, response.body)).toEqual([]);
     expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toEqual([expect.objectContaining({ status: "pending", checkoutUrl: null })]);
+  });
+
+  it("answers 503 overloaded with too many requests in progress, storing nothing, and the same key works later", async () => {
+    await h.app.close();
+    h = await createHarness({ load: { maxInFlight: 1 } });
+    let answer: () => void = () => undefined;
+    const create = h.provider.createCheckoutSession.bind(h.provider);
+    h.provider.createCheckoutSession = async (input) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return create(input);
+    };
+    const slow = post("/v1/deposits", { key: "slow" });
+    await vi.waitFor(() => expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toHaveLength(1));
+
+    const refused = await post("/v1/deposits", { key: "refused" });
+    expect(refused).toMatchObject({ status: 503, headers: { "retry-after": "2" }, body: { code: "overloaded" } });
+    expect(responseErrors("/v1/deposits", "post", 503, refused.body)).toEqual([]);
+    for (const probe of ["startup", "ready", "live"]) expect((await get(`/health/${probe}`, null)).status, probe).toBe(200);
+    expect(h.store.snapshot().tenants.get(TENANT_A)?.deposits).toHaveLength(1);
+
+    answer();
+    expect((await slow).status).toBe(201);
+    h.provider.createCheckoutSession = create;
+    expect((await post("/v1/deposits", { key: "refused" })).status).toBe(201);
   });
 });
 

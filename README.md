@@ -48,6 +48,10 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - `503` `database_unavailable` with `Retry-After`: no connection within 3 s (the database is down, starting or its pool
   is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. The deposit or withdrawal may have been stored all the
   same, so repeat the `POST` with the same `Idempotency-Key`, never with a new one. The jobs go on with what was stored.
+- `503` `overloaded` with `Retry-After`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
+  than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token or signature is checked, so nothing happened;
+  the provider sends a refused webhook again. The probes are never refused: a service restarted for being busy only
+  gets busier (`src/web/load-shedding.ts`).
 
 ## Flows
 
@@ -138,6 +142,8 @@ then keeps data in memory and logs events.
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000); migrations have no limit. A transaction may stand still for twice as long: keep that over the 8 s the relay may wait for NATS inside one |
+| `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
+| `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |

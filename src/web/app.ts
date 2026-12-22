@@ -4,6 +4,8 @@ import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
 import type { UseCases } from "../usecases/application.js";
 import type { AuthOptions } from "./auth.js";
+import { registerLoadShedding } from "./load-shedding.js";
+import type { LoadLimits } from "./load-shedding.js";
 import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
@@ -21,6 +23,8 @@ export interface WebDeps {
   metrics?: { attach(app: FastifyInstance): void };
   /** Whether an error of a use case is the store out of reach or too busy: a 503 then, not a 500. */
   isUnavailable?: (error: unknown) => boolean;
+  /** When to refuse requests at the door. */
+  load?: LoadLimits;
 }
 
 export interface RegisteredRoute {
@@ -72,6 +76,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   deps.metrics?.attach(app);
 
   registerProblemHandlers(app, deps.isUnavailable);
+  registerLoadShedding(app, deps.load);
   registerHealthRoutes(app, deps.health);
   // The money routes check a user token; the webhook has none, its signature stands in.
   registerMoneyRoutes(app, deps.useCases, deps.auth);

@@ -164,6 +164,7 @@ async function main(): Promise<void> {
     logger,
     metrics,
     isUnavailable: databaseUnavailable,
+    load: config.load,
     auth: {
       issuer: config.auth.issuer,
       audience: config.auth.audience,
