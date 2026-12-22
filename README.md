@@ -47,8 +47,10 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   keys are fetched again after 10 minutes; while that fails, the last ones stand in (`src/web/signing-keys.ts`), and an
   outage of the identity provider refuses only a token signed with a key they lack.
 - `503` `database_unavailable` with `Retry-After`: no connection within 3 s (the database is down, starting or its pool
-  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. The deposit or withdrawal may have been stored all the
-  same, so repeat the `POST` with the same `Idempotency-Key`, never with a new one. The jobs go on with what was stored.
+  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
+  nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. The
+  deposit or withdrawal may have been stored all the same, so repeat the `POST` with the same `Idempotency-Key`, never
+  with a new one. The jobs go on with what was stored.
 - `503` `overloaded` with `Retry-After`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token or signature is checked, so nothing happened;
   the provider sends a refused webhook again. The probes are never refused: a service restarted for being busy only
@@ -99,7 +101,8 @@ from the outside in:
 2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
    pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
    answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` (6 s) after the call began, so a silent
-   side costs about 9 s at most. Any other refusal is a result and is never repeated.
+   side gets two attempts of 3 s and only fast failures get all three. Any other refusal is a result and is never
+   repeated.
 3. **Circuit breaker:** it opens when more than half of the last 20 attempts failed (from the fifth on). For
    `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once; after that two trial calls have to pass.
 4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS` or `TRADING_TIMEOUT_MS`; it ends the request itself.
@@ -184,7 +187,7 @@ then keeps data in memory and logs events.
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
-| `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000); migrations have no limit. A transaction may stand still for twice as long: keep that over the 8 s the relay may wait for NATS inside one |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). The migrations at start have no limit, and a new tenant's schema waits for them for up to 50 s |
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |

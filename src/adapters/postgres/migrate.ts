@@ -8,6 +8,8 @@ import { inTransaction, withClient } from "./with-client.js";
 // Whoever migrates takes this advisory lock, so a start and a new tenant never migrate at the same time. Advisory keys
 // share one space per database; this service numbers its keys from 726001.
 const MIGRATION_LOCK_KEY = 726_001;
+// Under the minute after which the broker delivers a TenantCreated again that nobody acknowledged.
+const MIGRATION_LOCK_WAIT_MS = 50_000;
 const MIGRATION_FILE = /^(\d{3,})_[a-z0-9_]+\.sql$/;
 
 export interface MigrationDirectories {
@@ -123,8 +125,6 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directories: 
   return withClient(pool, async (client) => {
     const report: MigrationReport = { shared: [], tenants: {} };
     try {
-      // The pool's statement timeout is for requests: a migration, or the wait for another instance's, may take longer.
-      await client.query("SET statement_timeout = 0");
       await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
       report.shared = await applyPending(client, { schema: "shared", tenant: false, ownTransactions: true }, sharedFiles, logger);
       for (const schema of await listTenantSchemas(client)) {
@@ -132,12 +132,23 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directories: 
         if (applied.length > 0) report.tenants[schema] = applied;
       }
     } finally {
-      // The pool gets the connection back without the lock and with its own timeout.
+      // The pool gets the connection back without the lock.
       await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
-      await client.query("RESET statement_timeout");
     }
     return report;
   });
+}
+
+/**
+ * Takes the lock for the rest of the open transaction. An instance that starts holds it while it migrates every tenant,
+ * which may take longer than a statement on the ordinary pool gets. That limit is set twice, in the server and in pg, so
+ * this one wait lifts both.
+ */
+async function waitForMigrationLock(db: Db): Promise<void> {
+  const lock = { text: "SELECT pg_advisory_xact_lock($1)", values: [MIGRATION_LOCK_KEY], query_timeout: MIGRATION_LOCK_WAIT_MS + 1000 };
+  await db.query(`SET LOCAL statement_timeout = ${MIGRATION_LOCK_WAIT_MS}`);
+  await db.query(lock);
+  await db.query("SET LOCAL statement_timeout TO DEFAULT");
 }
 
 /**
@@ -148,9 +159,7 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directories: 
 export async function provisionTenantSchema(db: Db, tenantId: string, now: Date, logger: Logger, directories: MigrationDirectories = MIGRATIONS_DIRS): Promise<string[]> {
   const schema = tenantSchemaName(tenantId);
   const files = await readMigrationFiles(directories.tenant);
-  // For the rest of this transaction only: an instance that starts may hold the lock while it migrates every tenant.
-  await db.query("SET LOCAL statement_timeout = 0");
-  await db.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);
+  await waitForMigrationLock(db);
   const applied = await applyPending(db, { schema, tenant: true, ownTransactions: false }, files, logger);
   await db.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (tenant_id) DO NOTHING", [
     tenantId.toLowerCase(),

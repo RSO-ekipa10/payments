@@ -15,6 +15,11 @@ describe("src/main.ts", () => {
     expect(main).toContain("new ClientCredentialsToken({ breakerOpenMs: config.outgoing.breakerOpenMs, timeoutMs: config.timeouts.keycloakMs, ");
   });
 
+  it("migrates over a pool without limits, which it closes again", () => {
+    expect(main).toMatch(/const pool = createMigrationPool\(databaseUrl\);.*await runMigrations\(pool, logger\);.*finally \{ await pool\.end\(\); \}/);
+    expect(main).toContain("await migrate(config.databaseUrl, logger);");
+  });
+
   it("gives the application the limits of the entrance and tells it a database that is away from a bug", () => {
     expect(main).toMatch(/buildApp\(\{ [^}]*isUnavailable: databaseUnavailable, load: config\.load, /);
   });

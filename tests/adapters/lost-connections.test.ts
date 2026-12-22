@@ -27,7 +27,8 @@ function poolWithoutServer(loseAfter?: RegExp) {
       done();
     }
 
-    query(statement: string): Promise<{ rows: unknown[]; rowCount: number }> {
+    query(sent: string | { text: string }): Promise<{ rows: unknown[]; rowCount: number }> {
+      const statement = typeof sent === "string" ? sent : sent.text;
       if (!this._queryable) return Promise.reject(new Error("Client has encountered a connection error and is not queryable"));
       this.statements.push(statement);
       if (loseAfter?.test(statement)) this.lose();
@@ -96,6 +97,30 @@ describe("a database connection that is lost while it is in use", () => {
     expect(connections).toHaveLength(1);
     expect(connections[0]?.statements).toEqual(["BEGIN", "COMMIT", "BEGIN", "COMMIT"]);
     expect(connections[0]?.listenerCount("error")).toBe(listeners);
+    expect(pool.idleCount).toBe(1);
+  });
+});
+
+describe("a database that says nothing any more", () => {
+  it("costs one wait: no rollback on the silent connection, and the pool closes it", async () => {
+    const { pool, connections } = poolWithoutServer();
+    // What pg throws when its own query_timeout runs out.
+    const silence = new Error("Query read timeout");
+
+    await expect(new PostgresStore(pool).transaction(() => Promise.reject(silence))).rejects.toBe(silence);
+
+    expect(databaseUnavailable(silence)).toBe(true);
+    expect(connections[0]?.statements).toEqual(["BEGIN"]);
+    expect(pool.totalCount).toBe(0);
+  });
+
+  it("is not taken for one that ended the statement itself: then the work is rolled back and the connection stays", async () => {
+    const { pool, connections } = poolWithoutServer();
+    const ended = Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+
+    await expect(new PostgresStore(pool).transaction(() => Promise.reject(ended))).rejects.toBe(ended);
+
+    expect(connections[0]?.statements).toEqual(["BEGIN", "ROLLBACK"]);
     expect(pool.idleCount).toBe(1);
   });
 });
