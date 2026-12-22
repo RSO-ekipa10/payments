@@ -274,10 +274,14 @@ docker compose up -d --build  # PostgreSQL, NATS, the mock provider (from ../pay
 helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/values-prod.yaml | kubeconform -strict
 ```
 
-Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
-`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port: the
-chart lints and renders without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else
-would notice that Prometheus has stopped scraping.
+`tests/outages.test.ts` starts the service itself (`src/main.ts`) while its neighbours hang, fail or come late: the
+database, NATS, Keycloak, trading and the provider are small servers on local ports, so it needs no Docker. A deposit and
+a withdrawal have to come to their end there, and every limit and timeout has to arrive from its setting.
+
+Two things are checked by their text only. `tests/web/metrics-wiring.test.ts` reads the metrics lines of `src/main.ts`.
+`tests/chart.test.ts` reads the chart's files for the metrics port and the limits: the chart lints and renders without
+the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that Prometheus has
+stopped scraping.
 
 **Run it end to end** (needs `../payment-provider` checked out beside this repository):
 

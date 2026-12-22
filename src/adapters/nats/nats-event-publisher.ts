@@ -11,8 +11,9 @@ export const STREAM_NAME = "PAYMENTS";
 // Within this window JetStream drops a message whose Nats-Msg-Id it has stored already.
 const DUPLICATE_WINDOW_MS = 2 * 60_000;
 // The relay publishes inside a transaction, and the database ends one that stands still for 10 s (createPool). A first
-// connection may take 20 s; this wait and the client's 5 s for the acknowledgement together stay below the limit.
-const CONNECTION_WAIT_MS = 3000;
+// connection may take 20 s; this wait and the one for the acknowledgement together stay below the limit.
+export const CONNECTION_WAIT_MS = 3000;
+export const ACKNOWLEDGEMENT_WAIT_MS = 5000;
 
 interface Connection {
   nc: NatsConnection;
@@ -43,7 +44,7 @@ export class NatsEventPublisher implements EventPublisher {
   /** Fails when there is no connection in time; the attempt to connect goes on, and the next publish joins it. */
   async publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void> {
     const { js } = await deadline(this.ready(), this.connectionWaitMs);
-    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId });
+    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, timeout: ACKNOWLEDGEMENT_WAIT_MS });
   }
 
   /** The open connection, or a new one with the stream in place. One attempt at a time, however many callers wait. */

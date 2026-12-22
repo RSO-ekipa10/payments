@@ -50,8 +50,8 @@ describe("databaseUnavailable", () => {
     expect(databaseUnavailable(refused), String(refused)).toBe(true);
   });
 
-  it("gives the pool a limit for statements, pg a second more, and an idle transaction at least the relay's wait", () => {
-    expect(createPool("postgres://user@db/tenants", 3).options).toMatchObject({ max: 3, statement_timeout: 5000, query_timeout: 6000, idle_in_transaction_session_timeout: 10_000 });
+  it("limits the wait for a connection and each statement, pg a second later, and an idle transaction after the relay's wait", () => {
+    expect(createPool("postgres://user@db/tenants", 3).options).toMatchObject({ max: 3, connectionTimeoutMillis: 3000, statement_timeout: 5000, query_timeout: 6000, idle_in_transaction_session_timeout: 10_000 });
     expect(createPool("postgres://user@db/tenants", 3, 800).options).toMatchObject({ statement_timeout: 800, query_timeout: 1800, idle_in_transaction_session_timeout: 10_000 });
     expect(createPool("postgres://user@db/tenants", 3, 20_000).options).toMatchObject({ idle_in_transaction_session_timeout: 40_000 });
   });

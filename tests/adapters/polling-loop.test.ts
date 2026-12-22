@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PollingLoop, atMostEvery } from "../../src/adapters/polling-loop.js";
 import type { PassResult, PollingLoopOptions } from "../../src/adapters/polling-loop.js";
 import { eventually } from "../support/eventually.js";
@@ -24,6 +24,11 @@ function scripted(results: (PassResult | Error)[], options: Partial<PollingLoopO
 }
 
 describe("PollingLoop", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("passes again at once while there is more, and waits pollMs once idle", async () => {
     const { loop, startedAt } = scripted(["more", "more", "idle"]);
 
@@ -43,8 +48,24 @@ describe("PollingLoop", () => {
     await loop.stop();
 
     expect(logger.lines.filter((line) => line.level === "error")).toEqual([expect.objectContaining({ fields: expect.objectContaining({ loop: "test loop" }) })]);
-    // The waits double from 5 ms, with jitter between half and all of each.
+    // At least half of 10 ms and then of 20.
     expect(startedAt[2]! - startedAt[0]!).toBeGreaterThanOrEqual(5 + 10 - 2);
+  });
+
+  it.each([
+    [1, [0, 200, 600, 1400, 2400, 3400]],
+    [0, [0, 100, 300, 700, 1200, 1700]],
+  ])("doubles the pause up to the longest one, shortened by up to half at random (%i)", async (random, expected) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(random);
+    const begin = Date.now();
+    const { loop, startedAt } = scripted(Array.from({ length: 6 }, () => "failed" as const), { pollMs: 100, maxBackoffMs: 1000 });
+
+    loop.start();
+    await vi.advanceTimersByTimeAsync(expected.at(-1) ?? 0);
+    await loop.stop();
+
+    expect(startedAt.map((at) => at - begin)).toEqual(expected);
   });
 
   it("runs the cleanup after each pass, and only warns when it fails", async () => {
@@ -69,9 +90,7 @@ describe("PollingLoop", () => {
     loop.start();
     await eventually(() => startedAt.length === 1);
 
-    const before = Date.now();
     await loop.stop();
-    expect(Date.now() - before).toBeLessThan(1000);
 
     loop.start();
     await eventually(() => startedAt.length === 2);

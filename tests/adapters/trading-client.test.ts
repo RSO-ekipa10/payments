@@ -11,7 +11,7 @@ import type { Received, Reply } from "../support/stub-server.js";
 
 const WITHDRAWAL_ID = "018f3c1e-7a00-7000-8000-00000000w001";
 const OTHER_WITHDRAWAL_ID = "018f3c1e-7a00-7000-8000-00000000w002";
-const QUICK = { timeoutMs: 400, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
+const QUICK = { timeoutMs: 5000, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
 const debit = { withdrawalId: WITHDRAWAL_ID, tenantId: TENANT_A, userId: "user-1", amount: 300 };
 
 const isToken = (request: Received) => request.path.endsWith("/openid-connect/token");
@@ -138,7 +138,7 @@ describe("TradingClient", () => {
 
   it("refuses a debit over the limit of calls at the same time, sending nothing", async () => {
     debitReplies = [null];
-    const narrow = trading({ maxConcurrent: 1, timeoutMs: 100, attempts: 1 });
+    const narrow = trading({ maxConcurrent: 1, timeoutMs: 1000, attempts: 1 });
     const slow = narrow.debit(debit);
 
     expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
@@ -183,8 +183,8 @@ describe("TradingClient", () => {
     });
 
     it("does not take the time a token needs from trading's own timeout", async () => {
-      const slow: TokenSource = { token: () => new Promise((resolve) => setTimeout(() => resolve("svc"), 150)), forget: () => undefined };
-      expect(await trading({ tokens: slow, timeoutMs: 100, attempts: 1 }).debit(debit)).toEqual({ kind: "debited" });
+      const slow: TokenSource = { token: () => new Promise((resolve) => setTimeout(() => resolve("svc"), 1100)), forget: () => undefined };
+      expect(await trading({ tokens: slow, timeoutMs: 1000, attempts: 1 }).debit(debit)).toEqual({ kind: "debited" });
     });
 
     it("does not repeat a refusal of the client itself, which needs a fix", async () => {

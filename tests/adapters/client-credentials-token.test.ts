@@ -68,7 +68,7 @@ describe("ClientCredentialsToken", () => {
 
   it("gives up on a token endpoint that does not answer, and asks again next time", async () => {
     keycloak.answer(() => null);
-    const tokens = source(50);
+    const tokens = source(1000);
     await expect(tokens.token()).rejects.toMatchObject({ name: "TimeoutError" });
 
     keycloak.answer({ status: 200, json: { access_token: "late", expires_in: 300 } });

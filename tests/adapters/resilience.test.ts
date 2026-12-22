@@ -51,6 +51,16 @@ describe("the policy of outgoing calls, with its defaults", () => {
       expect(starts[2]! - starts[1]!).toBeLessThanOrEqual(2 * SECOND);
     });
 
+    it("spreads the waits: calls that failed together do not come back together", async () => {
+      const waits = new Set<number>();
+      for (let n = 0; n < 10; n += 1) {
+        const { call, starts } = remote();
+        await ended(call(status(503)));
+        waits.add(starts[1] ?? -1);
+      }
+      expect(waits.size).toBeGreaterThan(1);
+    });
+
     it.each([
       ["a failed connection", new TypeError("fetch failed")],
       ["429", status(429)],

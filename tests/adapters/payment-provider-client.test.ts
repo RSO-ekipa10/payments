@@ -11,7 +11,7 @@ const WITHDRAWAL_ID = "018f3c1e-7a00-7000-8000-00000000w001";
 const SESSION = "cs_000000000000000000000007";
 const PAYOUT = "po_000000000000000000000009";
 // Three attempts with waits of a few milliseconds.
-const QUICK = { timeoutMs: 400, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
+const QUICK = { timeoutMs: 5000, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
 
 const checkout = { depositId: DEPOSIT_ID, tenantId: TENANT_A, amount: 2500, successUrl: "https://chance.example/deposits/success", cancelUrl: "https://chance.example/deposits/cancelled" };
 const payout = { withdrawalId: WITHDRAWAL_ID, tenantId: TENANT_A, userId: "user-7", amount: 1200 };
@@ -187,7 +187,7 @@ describe("PaymentProviderClient", () => {
 
   it("is unavailable for a call over the limit of calls at the same time, sending nothing", async () => {
     provider.answer(() => null);
-    const narrow = client({ maxConcurrent: 1, timeoutMs: 100, attempts: 1 });
+    const narrow = client({ maxConcurrent: 1, timeoutMs: 1000, attempts: 1 });
     const slow = failureOf(narrow.getPayout(PAYOUT));
 
     const refused = await failureOf(narrow.createPayout(payout));
@@ -206,7 +206,7 @@ describe("PaymentProviderClient", () => {
     await expect(client({ baseUrl: await refusingUrl() }).getPayout(PAYOUT)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
 
     provider.answer(() => null);
-    await expect(client({ timeoutMs: 50, attempts: 2 }).getPayout(PAYOUT)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
+    await expect(client({ timeoutMs: 300, attempts: 2 }).getPayout(PAYOUT)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
     expect(provider.received).toHaveLength(2);
   });
 

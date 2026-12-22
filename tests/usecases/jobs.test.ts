@@ -342,6 +342,26 @@ describe("sendPayouts", () => {
     expect(saga.provider.payouts()).toHaveLength(1);
   });
 
+  it("waits longer each time the provider does not take the payout, and sends it with the same key when it does", async () => {
+    const saga = await setupSaga();
+    const { id } = await debitedWithdrawal(saga);
+    const keysSent: string[] = [];
+    const createPayout = saga.provider.createPayout.bind(saga.provider);
+    saga.provider.createPayout = (input) => (keysSent.push(input.withdrawalId), createPayout(input));
+    saga.provider.failNext(...Array.from({ length: 8 }, () => new PaymentProviderUnavailable("down")));
+    const waits: number[] = [];
+    for (let pass = 0; pass < 8; pass += 1) {
+      await sendPayouts(saga.deps, BATCH);
+      waits.push(saga.withdrawals()[0]!.nextPayoutAt!.getTime() - saga.clock.now().getTime());
+      saga.clock.advanceMs(waits.at(-1)!);
+    }
+    expect(waits.map((ms) => ms / 1000)).toEqual([5, 10, 20, 40, 80, 160, 300, 300]);
+
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", providerPayoutId: saga.provider.payouts()[0]?.id });
+    expect(keysSent).toEqual(Array.from({ length: 9 }, () => id));
+  });
+
   it("treats a payout the provider forgot as lost: failed, payout_lost", async () => {
     const saga = await setupSaga();
     await debitedWithdrawal(saga);

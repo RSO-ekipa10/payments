@@ -3,8 +3,8 @@ import type { FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import { tenantOfRequest } from "../../src/web/auth.js";
 
-// src/main.ts opens ports and ends the process, so no test starts it. What only it decides about the metrics is read
-// from its text: where the tenant label comes from, whose pool is reported, the listener's port and its closing.
+// What only src/main.ts decides about the metrics is read from its text: where the tenant label comes from, whose pool is
+// reported, the listener's port and its closing.
 
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
 
