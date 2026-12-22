@@ -7,7 +7,7 @@ import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderUnavailable } from "../../src/usecases/errors.js";
 import { buildApp } from "../../src/web/app.js";
 import { responseErrors } from "../support/contracts.js";
-import { TENANT_A, WEBHOOK_SECRET, createCore, createHarness, tenantCaller } from "../support/harness.js";
+import { NEVER_BUSY, TENANT_A, WEBHOOK_SECRET, createCore, createHarness, tenantCaller } from "../support/harness.js";
 
 const URL = "/v1/webhooks/payment-provider";
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -128,6 +128,7 @@ describe("POST /v1/webhooks/payment-provider", () => {
       logger: createLogger("silent", new Writable({ write: (_chunk, _encoding, done) => done() })),
       auth: { issuer: "i", audience: "a", getKey: () => Promise.reject(new Error("unused")), rolesClaim: "roles", tenantClaim: "organization" },
       health: { ping: () => Promise.resolve(), isDraining: () => false },
+      load: NEVER_BUSY,
       useCases: createUseCases(core.deps),
       webhook: { secret: null, nowSeconds: () => 0 },
     });

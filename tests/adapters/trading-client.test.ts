@@ -1,4 +1,6 @@
+import { BrokenCircuitError } from "cockatiel";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { UnexpectedStatus } from "../../src/adapters/http/resilience.js";
 import { ClientCredentialsToken } from "../../src/adapters/keycloak/client-credentials-token.js";
 import type { TokenSource } from "../../src/adapters/keycloak/client-credentials-token.js";
 import { TradingClient } from "../../src/adapters/trading/trading-client.js";
@@ -9,7 +11,7 @@ import type { Received, Reply } from "../support/stub-server.js";
 
 const WITHDRAWAL_ID = "018f3c1e-7a00-7000-8000-00000000w001";
 const OTHER_WITHDRAWAL_ID = "018f3c1e-7a00-7000-8000-00000000w002";
-const QUICK = { timeoutMs: 400, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
+const QUICK = { timeoutMs: 5000, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
 const debit = { withdrawalId: WITHDRAWAL_ID, tenantId: TENANT_A, userId: "user-1", amount: 300 };
 
 const isToken = (request: Received) => request.path.endsWith("/openid-connect/token");
@@ -117,14 +119,42 @@ describe("TradingClient", () => {
     expect(await trading().debit(debit)).toEqual({ kind: "unknown", reason: "trading's answer is no debit result" });
   });
 
-  it("says circuit_open and sends nothing while the circuit is open", async () => {
+  it("sends the same withdrawal id and body on every attempt, so a debit whose answer got lost is not made twice", async () => {
+    // Trading makes the first debit, but the connection breaks before its answer is here.
+    let lost = false;
+    const http: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (lost) return response;
+      lost = true;
+      throw new TypeError("terminated");
+    };
+    expect(await trading({ fetch: http }).debit(debit)).toEqual({ kind: "debited" });
+
+    expect(debitCalls()).toHaveLength(2);
+    expect(new Set(debitCalls().map((call) => call.headers["idempotency-key"]))).toEqual(new Set([WITHDRAWAL_ID]));
+    expect(new Set(debitCalls().map((call) => call.body))).toHaveLength(1);
+    expect(credits).toBe(700);
+  });
+
+  it("refuses a debit over the limit of calls at the same time, sending nothing", async () => {
+    debitReplies = [null];
+    const narrow = trading({ maxConcurrent: 1, timeoutMs: 1000, attempts: 1 });
+    const slow = narrow.debit(debit);
+
+    expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
+    expect((await slow).kind).toBe("unknown");
+    expect(debitCalls().map((call) => call.headers["idempotency-key"])).toEqual([WITHDRAWAL_ID]);
+    expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "debited" });
+  });
+
+  it("says not_sent and sends nothing while the circuit is open", async () => {
     debitReplies = [500, 500].map((status) => ({ status, json: {} }));
     const fragile = trading({ attempts: 1, breakerAfter: 2, breakerOpenMs: 60_000 });
     await fragile.debit(debit);
     await fragile.debit(debit);
     const sent = server.received.length;
 
-    expect(await fragile.debit(debit)).toEqual({ kind: "circuit_open" });
+    expect(await fragile.debit(debit)).toEqual({ kind: "not_sent", reason: "circuit open" });
     expect(server.received).toHaveLength(sent);
   });
 
@@ -132,5 +162,42 @@ describe("TradingClient", () => {
     debitReplies = [500, 500, 500].map((status) => ({ status, json: {} }));
     expect((await trading({ attempts: 3, breakerAfter: 2, breakerOpenMs: 60_000 }).debit(debit)).kind).toBe("unknown");
     expect(debitCalls()).toHaveLength(2);
+  });
+
+  describe("without a service token", () => {
+    /** A token source that fails like this until it is `up`. */
+    function tokensFailing(error: Error) {
+      const source = { up: false, asked: 0, token: () => ((source.asked += 1), source.up ? Promise.resolve("svc") : Promise.reject(error)), forget: () => undefined };
+      return source;
+    }
+
+    it("tries again for a token within one debit, and never counts Keycloak's failures toward trading's circuit", async () => {
+      const source = tokensFailing(new UnexpectedStatus(503, null, "from the token endpoint"));
+      const client = trading({ tokens: source, breakerAfter: 1, breakerOpenMs: 60_000 });
+      expect(await client.debit(debit)).toEqual({ kind: "unknown", reason: "no service token: UnexpectedStatus: HTTP 503: from the token endpoint" });
+      expect(source.asked).toBe(3);
+      expect(server.received).toEqual([]);
+
+      source.up = true;
+      expect(await client.debit(debit)).toEqual({ kind: "debited" });
+    });
+
+    it("does not take the time a token needs from trading's own timeout", async () => {
+      const slow: TokenSource = { token: () => new Promise((resolve) => setTimeout(() => resolve("svc"), 1100)), forget: () => undefined };
+      expect(await trading({ tokens: slow, timeoutMs: 1000, attempts: 1 }).debit(debit)).toEqual({ kind: "debited" });
+    });
+
+    it("does not repeat a refusal of the client itself, which needs a fix", async () => {
+      const source = tokensFailing(new UnexpectedStatus(401, null, "from the token endpoint"));
+      expect((await trading({ tokens: source }).debit(debit)).kind).toBe("unknown");
+      expect(source.asked).toBe(1);
+    });
+
+    it("says not_sent at once while Keycloak's circuit is open", async () => {
+      const source = tokensFailing(new BrokenCircuitError());
+      expect(await trading({ tokens: source }).debit(debit)).toEqual({ kind: "not_sent", reason: "no service token: circuit open" });
+      expect(source.asked).toBe(1);
+      expect(server.received).toEqual([]);
+    });
   });
 });

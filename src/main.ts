@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { RuntimeConfig } from "./adapters/config/runtime-config.js";
 import { JobRunner } from "./adapters/jobs/job-runner.js";
@@ -13,7 +12,8 @@ import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
-import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { PostgresStore, createMigrationPool, createPool } from "./adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { TradingClient } from "./adapters/trading/trading-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
@@ -27,6 +27,7 @@ import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHan
 import type { EventPublisher, Logger, PaymentProvider, PaymentsDeps, Store, Trading } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 import { tenantOfRequest } from "./web/auth.js";
+import { signingKeys } from "./web/signing-keys.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
 
@@ -35,16 +36,22 @@ const MIGRATION_ATTEMPTS = 10;
 const MIGRATION_RETRY_MS = 3000;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function migrate(pool: pg.Pool, logger: Logger): Promise<void> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await runMigrations(pool, logger);
-      return;
-    } catch (error) {
-      if (attempt >= MIGRATION_ATTEMPTS) throw error;
-      logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
-      await sleep(MIGRATION_RETRY_MS);
+async function migrate(databaseUrl: string, logger: Logger): Promise<void> {
+  const pool = createMigrationPool(databaseUrl);
+  pool.on("error", (error) => logger.warn({ err: error }, "The connection for the migrations failed while idle"));
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await runMigrations(pool, logger);
+        return;
+      } catch (error) {
+        if (attempt >= MIGRATION_ATTEMPTS) throw error;
+        logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
+        await sleep(MIGRATION_RETRY_MS);
+      }
     }
+  } finally {
+    await pool.end();
   }
 }
 
@@ -81,9 +88,9 @@ async function main(): Promise<void> {
   let store: Store;
   let pool: pg.Pool | null = null;
   if (config.databaseUrl !== null) {
-    pool = createPool(config.databaseUrl, config.databasePoolMax);
+    pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
-    await migrate(pool, logger);
+    await migrate(config.databaseUrl, logger);
     store = new PostgresStore(pool, logger);
   } else {
     logger.warn({}, "DATABASE_URL is not set: all data stays in memory (APP_ENV=local)");
@@ -92,7 +99,8 @@ async function main(): Promise<void> {
 
   let provider: PaymentProvider;
   if (config.provider !== null) {
-    provider = new PaymentProviderClient({ baseUrl: config.provider.baseUrl, apiKey: config.provider.apiKey });
+    const { baseUrl, apiKey } = config.provider;
+    provider = new PaymentProviderClient({ ...config.outgoing, timeoutMs: config.timeouts.providerMs, baseUrl, apiKey });
   } else {
     logger.warn({}, "PROVIDER_BASE_URL is not set: an in-memory payment provider stands in (APP_ENV=local)");
     provider = new FakePaymentProvider();
@@ -101,7 +109,8 @@ async function main(): Promise<void> {
   let trading: Trading;
   if (config.trading !== null) {
     const { baseUrl, tokenUrl, clientId, clientSecret } = config.trading;
-    trading = new TradingClient({ baseUrl, tokens: new ClientCredentialsToken({ tokenUrl, clientId, clientSecret }) });
+    const tokens = new ClientCredentialsToken({ breakerOpenMs: config.outgoing.breakerOpenMs, timeoutMs: config.timeouts.keycloakMs, tokenUrl, clientId, clientSecret });
+    trading = new TradingClient({ ...config.outgoing, timeoutMs: config.timeouts.tradingMs, baseUrl, tokens });
   } else {
     logger.warn({}, "TRADING_BASE_URL is not set: an in-memory trading stands in (APP_ENV=local)");
     trading = new FakeTrading();
@@ -162,10 +171,14 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
+    load: config.load,
     auth: {
       issuer: config.auth.issuer,
       audience: config.auth.audience,
-      getKey: createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: 3000 }),
+      getKey: signingKeys(new URL(config.auth.jwksUrl), {
+        onStale: (error) => logger.warn({ err: error }, "The signing keys cannot be fetched again; the last ones stand in"),
+      }),
       rolesClaim: config.auth.rolesClaim,
       tenantClaim: config.auth.tenantClaim,
     },

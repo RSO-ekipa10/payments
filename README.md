@@ -32,15 +32,30 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - Both `POST`s need an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer
   with what the first call made, as it is now; the same key with another body is `409` `idempotency_key_reused`.
 - `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
-  reached: the deposit then waits, and the same key finishes it. The payment page sends the buyer back to
-  `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
+  reached or has too many of our calls: the deposit then waits, and the same key finishes it. The payment page sends the
+  buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
-  answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when trading's circuit
-  was open. A rejection names the stored withdrawal (`withdrawalId`, `Location`). A repeat answers `202` while the
-  saga runs and `200` once it has ended.
+  answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
+  sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
+  answers it again, and another try needs a new key. Any other repeat answers `202` while the saga runs and `200` once
+  it has ended.
 - Errors are RFC 9457 problems whose `code` names the problem. What the HTTP layer refuses by itself has codes of its
   own: `413` `payload_too_large` (a body over 16 KiB), `415` `unsupported_media_type` (a body of a media type the
   service does not read, a form for example) and `414` `uri_too_long` (an id over 100 characters).
+- `503` `identity_provider_unavailable` with `Retry-After`: the token's signing key is not at hand and the identity
+  provider's keys cannot be fetched. The token may be fine, so it is no `401`. The keys are fetched again after 10
+  minutes, in the background: those fetched within the last hour go on checking the tokens they fit
+  (`src/web/signing-keys.ts`). An outage shows only after that, on a replica that never had the keys, or for a token
+  with a new key id.
+- `503` `database_unavailable` with `Retry-After`: no connection within 3 s (the database is down, starting or its pool
+  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
+  nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. The
+  deposit or withdrawal may have been stored all the same, so repeat the `POST` with the same `Idempotency-Key`, never
+  with a new one. The jobs go on with what was stored.
+- `503` `overloaded` with `Retry-After`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
+  than `MAX_EVENT_LOOP_DELAY_MS`. Nothing was stored or sent, and the provider sends a refused webhook again. A request
+  counts from the moment its body has arrived, so a client that never sends one holds no place. The probes are never
+  refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
 
 ## Flows
 
@@ -56,12 +71,16 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 
 **Withdrawal (a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
 withdrawal id) -> `paid_out`.
-- `rejected`: trading answered too few credits, or its circuit was open before anything was sent.
+- `rejected`: trading answered too few credits, or nothing could be sent to it (an open circuit, too many debits under
+  way), so nothing was debited.
 - `debited` -> `failed` -> `refunded`: the payout fails, `WithdrawalFailed` asks trading for the credits back, and
   trading's `WithdrawalRefunded` ends the saga.
 - A job repeats debits that got no final answer.
 - A second job sends the payouts: the withdrawal id is the provider's Idempotency-Key and the user id the payout's
   destination (no bank data). It reads each payout back until the provider settles it.
+- While the provider does not take payouts, they queue up here: the withdrawal stays `debited`, and the job tries again
+  after 5 s, then twice as long each time up to 5 minutes, always with the same Idempotency-Key. The user has no error,
+  only a later payout.
 - A payout whose create may have reached the provider is never given up, only retried, with an error line after many
   tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails.
 
@@ -72,6 +91,45 @@ stores the result only if nothing else got there first, so replicas never act tw
 itself, before the provider hears of it (reason `forced`), to show the compensation on demand. It never applies to a
 withdrawal whose payout may already exist. The provider's own `declinePayouts` test mode is a second, independent
 way.
+
+## Outgoing calls
+
+The calls to the provider and to trading run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel),
+from the outside in:
+
+1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (10), without a queue. A slow side takes these
+   ten at most, never every request.
+2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
+   pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
+   answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` (6 s) after the call began, so a silent
+   side gets two attempts of 3 s and only fast failures get all three. Any other refusal is a result and is never
+   repeated.
+3. **Circuit breaker:** it opens when more than half of the last 20 attempts failed (from the fifth on). For
+   `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once; after that two trial calls have to pass.
+4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS` or `TRADING_TIMEOUT_MS`; it ends the request itself.
+
+The service token for trading comes from the cache or, when it is about to expire, from Keycloak before the attempt. All
+debits share that one request, which has `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's own. So a Keycloak that is
+slow or down never opens trading's circuit, and trading is asked again with the first token there is. Without one the
+withdrawal stays `requested` for the job, or is `rejected` at once while Keycloak's circuit is open.
+
+Every attempt that creates something carries the deposit's or withdrawal's id as its `Idempotency-Key`, and so does the
+job that goes on with it later: the other side makes one checkout session, one debit and one payout, however often it is
+asked. The gateway never repeats a request, so attempts do not multiply.
+
+A call that the limit or an open circuit refuses before its first attempt has sent nothing, and someone can always go on
+from what is stored:
+
+| Refused | What is left | Who goes on |
+|---|---|---|
+| Checkout session of a new deposit | `503`; the deposit is `pending` without a link | The user with the same key, or the job a minute later |
+| Debit of a new withdrawal | `503`; the withdrawal is `rejected`, nothing was debited | The user with a new key |
+| Debit repeated by the job | The withdrawal stays `requested` | The job, 2 s to a minute later |
+| Payout | The withdrawal stays `debited` | The job, 5 s to 5 minutes later |
+| Reading back the object of a webhook | `503`, and the event is not recorded | The provider, which sends it again, or the job |
+
+A debit refused after an attempt that got no answer is another matter: trading may have made it, so the withdrawal stays
+`requested` and the job asks again.
 
 ## Events
 
@@ -90,7 +148,10 @@ what they say.
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
-the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
+the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). While NATS is away a publish fails after 3 s without a
+connection or 5 s without an acknowledgement: the events wait in the outbox, and the relay tries again after a growing
+pause of up to 30 s, as the consumers do. A consumer that stops finishes the event in hand and gives the ones it had
+fetched back to NATS, so the next instance gets them at once.
 
 A deposit or withdrawal keeps the correlation id of the request that made it (the caller's `X-Correlation-Id`, or one
 made for the request). The debit at trading and the event that ends it carry that id as `correlationid`, also when a
@@ -103,7 +164,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 |---|---|
 | `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
 | `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
-| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak (timeout, retries with backoff and jitter, circuit breaker), the runtime file's watcher, the metrics module, in-memory stores and fakes |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the runtime file's watcher, the metrics module, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
@@ -127,7 +188,10 @@ then keeps data in memory and logs events.
 | `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
-| `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service |
+| `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have no limit, and a new tenant's schema waits for them for up to 50 s |
+| `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
+| `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |
@@ -135,6 +199,12 @@ then keeps data in memory and logs events.
 | `TRADING_BASE_URL` | no | Trading's base URL for the debit; the chart uses `http://trading:8081`, trading's internal port. Set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |
+| `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
+| `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (10; 1 to 1000) |
+| `OUTGOING_ATTEMPTS` | no | Attempts per call, the first one included (3; 1 to 10) |
+| `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | no | The first and the longest pause between attempts (250 and 2000; 1 to 10000 and 1 to 60000) |
+| `OUTGOING_BUDGET_MS` | no | How long after its start a call may begin another attempt (6000; 0 to 60000) |
+| `OUTGOING_CIRCUIT_OPEN_MS` | no | How long an open circuit refuses every call (10000; 100 to 600000) |
 | `DEPOSIT_SUCCESS_URL`, `DEPOSIT_CANCEL_URL` | no | Where the payment page sends the buyer back (the web app's pages); a local run defaults to the web app's dev server on port 5173 |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
 | `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037); the chart sets it. Unset, no file is watched |
@@ -205,10 +275,16 @@ docker compose up -d --build  # PostgreSQL, NATS, the mock provider (from ../pay
 helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/values-prod.yaml | kubeconform -strict
 ```
 
-Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
-`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port: the
-chart lints and renders without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else
-would notice that Prometheus has stopped scraping.
+The pipeline runs the integration tests on every pull request too.
+
+`tests/outages.test.ts` starts the service itself (`src/main.ts`) while its neighbours hang, fail or come late: the
+database, NATS, Keycloak, trading and the provider are small servers on local ports, so it needs no Docker. A deposit and
+a withdrawal have to come to their end there, and every limit and timeout has to arrive from its setting.
+
+Two things are checked by their text only. `tests/web/metrics-wiring.test.ts` reads the metrics lines of `src/main.ts`.
+`tests/chart.test.ts` reads the chart's files for the metrics port and the limits: the chart lints and renders without
+the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that Prometheus has
+stopped scraping.
 
 **Run it end to end** (needs `../payment-provider` checked out beside this repository):
 

@@ -239,19 +239,22 @@ describe("retryDebits", () => {
     expect(saga.withdrawals()[0]).toMatchObject({ status: "rejected", reason: "insufficient_credits" });
   });
 
-  it("never rejects for an open circuit, and waits longer each time trading stays out of reach", async () => {
+  it("never rejects a debit that could not be sent, and waits longer each time trading stays out of reach", async () => {
     const saga = await setupSaga();
-    saga.trading.answerNext({ kind: "unknown", reason: "timeout" }, { kind: "circuit_open" }, { kind: "unknown", reason: "503" });
+    saga.trading.answerNext({ kind: "unknown", reason: "timeout" }, { kind: "not_sent", reason: "circuit open" }, { kind: "unknown", reason: "503" });
     await debitedWithdrawal(saga);
     const waits: number[] = [];
+    const errors: unknown[] = [];
     for (let pass = 0; pass < 2; pass += 1) {
       saga.clock.advanceMs(saga.withdrawals()[0]!.nextDebitAt!.getTime() - saga.clock.now().getTime());
       await retryDebits(saga.deps, BATCH);
       waits.push(saga.withdrawals()[0]!.nextDebitAt!.getTime() - saga.clock.now().getTime());
+      errors.push(saga.withdrawals()[0]!.lastError);
     }
 
     expect(waits).toEqual([4000, 8000]);
-    expect(saga.withdrawals()[0]).toMatchObject({ status: "requested", debitAttempts: 3, lastError: "503" });
+    expect(errors).toEqual(["nothing was sent: circuit open", "503"]);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "requested", debitAttempts: 3 });
   });
 
   it("leaves a fresh withdrawal to its request for the grace time, and takes a due one once with two replicas", async () => {
@@ -337,6 +340,26 @@ describe("sendPayouts", () => {
     // The lost create made a payout: it is found by its key and attached, not declined.
     expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", providerPayoutId: saga.provider.payouts()[0]?.id });
     expect(saga.provider.payouts()).toHaveLength(1);
+  });
+
+  it("waits longer each time the provider does not take the payout, and sends it with the same key when it does", async () => {
+    const saga = await setupSaga();
+    const { id } = await debitedWithdrawal(saga);
+    const keysSent: string[] = [];
+    const createPayout = saga.provider.createPayout.bind(saga.provider);
+    saga.provider.createPayout = (input) => (keysSent.push(input.withdrawalId), createPayout(input));
+    saga.provider.failNext(...Array.from({ length: 8 }, () => new PaymentProviderUnavailable("down")));
+    const waits: number[] = [];
+    for (let pass = 0; pass < 8; pass += 1) {
+      await sendPayouts(saga.deps, BATCH);
+      waits.push(saga.withdrawals()[0]!.nextPayoutAt!.getTime() - saga.clock.now().getTime());
+      saga.clock.advanceMs(waits.at(-1)!);
+    }
+    expect(waits.map((ms) => ms / 1000)).toEqual([5, 10, 20, 40, 80, 160, 300, 300]);
+
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", providerPayoutId: saga.provider.payouts()[0]?.id });
+    expect(keysSent).toEqual(Array.from({ length: 9 }, () => id));
   });
 
   it("treats a payout the provider forgot as lost: failed, payout_lost", async () => {

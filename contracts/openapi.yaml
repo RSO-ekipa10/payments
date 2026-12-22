@@ -3,7 +3,7 @@ info:
   title: Chance payments API
   version: 0.1.0
   description: |
-    Deposits and withdrawals of Chance through the external payment API, with the withdrawal saga (plan section 6.6).
+    Deposits and withdrawals of Chance through the external payment API, with the withdrawal saga.
 
     - Every endpoint except the health probes and the provider webhook needs a bearer JWT of the identity provider.
       Only the roles `trader` and `tenant-admin` deposit and withdraw.
@@ -185,8 +185,9 @@ paths:
         - Trading debited: the withdrawal is `debited` and the answer `202 Accepted` with its status link; a background
           job sends the payout and ends the saga (`paid_out`, or `failed` and later `refunded`).
         - Trading answered `409`, too few credits: `rejected`, answered `409` `insufficient_credits`.
-        - The circuit to trading was open before any call went out: nothing is debited, the withdrawal is `rejected`,
-          answered `503` `trading_unavailable` with `Retry-After`.
+        - No call could go out, because the circuit to trading was open or too many debits were under way: nothing is
+          debited, the withdrawal is `rejected`, answered `503` `trading_unavailable` with `Retry-After`. The same
+          Idempotency-Key answers with this rejection again; a new withdrawal needs a new key.
         - A timeout or a lost answer after the call went out (the debit may have happened): the withdrawal stays
           `requested`, answered `202 Accepted` with its status link; a background job repeats the debit with the same
           key until trading gives a final answer.
@@ -407,9 +408,12 @@ components:
     ServiceUnavailable:
       description: |
         Try again after `Retry-After`. Codes: `tenant_not_ready` (the tenant's schema does not exist yet),
-        `provider_unavailable` (the payment provider is down and its circuit open), `trading_unavailable` (the circuit to
-        trading is open; the withdrawal was rejected), `identity_provider_unavailable` (the identity provider's signing
-        keys cannot be fetched, so the token cannot be checked; a wrong token is a `401`).
+        `provider_unavailable` (the payment provider is down, too slow or has too many of our calls already),
+        `trading_unavailable` (nothing could be sent to trading; the withdrawal was rejected), `identity_provider_unavailable` (the token's
+        signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine, a wrong one
+        is a `401`), `database_unavailable` (the service's database is out of reach or too busy; a deposit or withdrawal may
+        have been stored all the same, so repeat a `POST` with the same `Idempotency-Key`), `overloaded` (too many
+        requests in progress; this one was refused before anything happened).
       headers:
         Retry-After:
           description: Seconds to wait before the request is repeated

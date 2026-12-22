@@ -3,6 +3,7 @@
 // The runtime keys (ADR-037: log level, force-payout-failure) are read here as their startup values, defaults then
 // environment; the watcher of RUNTIME_CONFIG_DIR/runtime.json changes them while the service runs.
 
+import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { isUuid } from "./domain/ids.js";
 
 /** The file in RUNTIME_CONFIG_DIR that holds the runtime keys. */
@@ -56,10 +57,18 @@ export interface Config {
   /** Null only in local mode: the service then keeps its data in memory. */
   databaseUrl: string | null;
   databasePoolMax: number;
+  /** The longest one statement may take, waits for a lock included. */
+  databaseStatementTimeoutMs: number;
+  /** When the service refuses requests at the door: too many in progress, or an event loop that lags this much. */
+  load: { maxInFlight: number; maxEventLoopDelayMs: number };
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
   provider: ProviderConfig | null;
   trading: TradingConfig | null;
+  /** The longest one HTTP attempt may take, by who is called. */
+  timeouts: { providerMs: number; tradingMs: number; keycloakMs: number };
+  /** Retries, circuit and concurrency limit of the calls to each of them (src/adapters/http/resilience.ts). */
+  outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   checkout: CheckoutConfig;
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
@@ -90,7 +99,6 @@ export interface Config {
 
 /** Longest drain delay: with the 10 seconds a shutdown may take after it, it ends inside the chart's 30 seconds. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
-
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -222,9 +230,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel,
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
+    databaseStatementTimeoutMs: integer("DATABASE_STATEMENT_TIMEOUT_MS", 5000, 100, 60_000),
+    load: {
+      maxInFlight: integer("MAX_REQUESTS_IN_FLIGHT", 100, 1, 10_000),
+      maxEventLoopDelayMs: integer("MAX_EVENT_LOOP_DELAY_MS", 500, 20, 10_000),
+    },
     natsUrl,
     provider,
     trading,
+    timeouts: {
+      providerMs: integer("PROVIDER_TIMEOUT_MS", 3000, 100, 60_000),
+      tradingMs: integer("TRADING_TIMEOUT_MS", 3000, 100, 60_000),
+      keycloakMs: integer("KEYCLOAK_TIMEOUT_MS", 3000, 100, 60_000),
+    },
+    outgoing: {
+      attempts: integer("OUTGOING_ATTEMPTS", 3, 1, 10),
+      retryInitialMs: integer("OUTGOING_RETRY_INITIAL_MS", 250, 1, 10_000),
+      retryMaxMs: integer("OUTGOING_RETRY_MAX_MS", 2000, 1, 60_000),
+      budgetMs: integer("OUTGOING_BUDGET_MS", 6000, 0, 60_000),
+      breakerOpenMs: integer("OUTGOING_CIRCUIT_OPEN_MS", 10_000, 100, 600_000),
+      maxConcurrent: integer("OUTGOING_CONCURRENCY", 10, 1, 1000),
+    },
     checkout,
     auth,
     localTenantIds: localTenantIds.map((id) => id.toLowerCase()),

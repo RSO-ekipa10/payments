@@ -4,7 +4,9 @@ import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
+import { PURGE_BATCH } from "../../src/adapters/postgres/postgres-repositories.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
 import { attachCheckoutSession, newDeposit, succeedDeposit } from "../../src/domain/deposit.js";
 import type { Deposit } from "../../src/domain/deposit.js";
 import { attachPayout, failWithdrawal, markDebited, markPayoutRequested, markRefunded, newWithdrawal, recordDebitAttempt } from "../../src/domain/withdrawal.js";
@@ -202,6 +204,68 @@ describe("withdrawals", () => {
       });
       expect(owners).toEqual(new Set([`owner-${tenant}`]));
     }
+  });
+});
+
+describe("the limits of the pool", () => {
+  const LIMIT_MS = 300;
+  let limited: pg.Pool;
+  let limitedStore: PostgresStore;
+  beforeAll(() => {
+    limited = createPool(container.getConnectionUri(), 1, LIMIT_MS);
+    limitedStore = new PostgresStore(limited, logger);
+  });
+  afterAll(() => limited?.end());
+
+  const failureOf = (work: Promise<unknown>) => work.then(() => null, (error: unknown) => error);
+
+  it("end a statement that waits for somebody else's row lock, and the connection goes on", async () => {
+    await store.tenantTransaction(TENANT_A, (r) => r.deposits.insert(deposit(300)));
+    const failure = await store.tenantTransaction(TENANT_A, async (r) => {
+      await r.deposits.get(id(300), { forUpdate: true });
+      return failureOf(limitedStore.tenantTransaction(TENANT_A, (waiting) => waiting.deposits.get(id(300), { forUpdate: true })));
+    });
+
+    expect(failure).toMatchObject({ code: "57014" });
+    expect(databaseUnavailable(failure)).toBe(true);
+    await expect(limitedStore.tenantTransaction(TENANT_A, (r) => r.deposits.get(id(300)))).resolves.toMatchObject({ id: id(300) });
+  });
+
+  it("do not count for a new tenant's schema while it waits for whoever migrates", async () => {
+    const fresh = "018f3c1e-7a00-7000-8000-0000000000ee";
+    const migrating = await pool.connect();
+    await migrating.query("SELECT pg_advisory_lock(726001)");
+    // Longer than the server's limit and pg's, which is a second more.
+    const unlocked = new Promise((resolve) => setTimeout(resolve, LIMIT_MS + 1500)).then(() => migrating.query("SELECT pg_advisory_unlock(726001)")).finally(() => migrating.release());
+
+    await limitedStore.transaction((r) => r.tenants.provision(fresh, NOW));
+    await unlocked;
+
+    await expect(limitedStore.repositories.tenants.exists(fresh)).resolves.toBe(true);
+    expect((await limited.query<{ statement_timeout: string }>("SHOW statement_timeout")).rows[0]?.statement_timeout).toBe(`${LIMIT_MS}ms`);
+  });
+
+  it("survive a session the server ends in the middle of a transaction", async () => {
+    const failure = await failureOf(
+      limitedStore.transaction(async (r) => {
+        await r.inbox.markProcessed("c", { id: "e-ended", type: "t" }, NOW);
+        await pool.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND pid <> pg_backend_pid()");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return r.inbox.markProcessed("c", { id: "e-after", type: "t" }, NOW);
+      }),
+    );
+
+    expect(databaseUnavailable(failure), String(failure)).toBe(true);
+    await expect(limitedStore.repositories.inbox.markProcessed("c", { id: "e-ended", type: "t" }, NOW)).resolves.toBe(true);
+  });
+
+  it("leave a purge room for any number of rows, since it goes in batches", async () => {
+    const old = PURGE_BATCH + 1;
+    await pool.query("INSERT INTO shared.inbox (consumer, event_id, event_type, processed_at) SELECT 'many', n::text, 't', $2 FROM generate_series(1, $1::int) AS n", [old, minutes(-60)]);
+    await store.repositories.inbox.markProcessed("many", { id: "newer", type: "t" }, NOW);
+
+    await expect(limitedStore.repositories.inbox.purgeProcessed(minutes(-1))).resolves.toBe(old);
+    await expect(store.repositories.inbox.markProcessed("many", { id: "newer", type: "t" }, NOW)).resolves.toBe(false);
   });
 });
 

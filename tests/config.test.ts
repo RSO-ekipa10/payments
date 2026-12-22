@@ -37,6 +37,10 @@ describe("loadConfig", () => {
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
+      databaseStatementTimeoutMs: 5000,
+      load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
+      timeouts: { providerMs: 3000, tradingMs: 3000, keycloakMs: 3000 },
+      outgoing: { attempts: 3, retryInitialMs: 250, retryMaxMs: 2000, budgetMs: 6000, breakerOpenMs: 10_000, maxConcurrent: 10 },
       localTenantIds: [],
       forcePayoutFailure: false,
       runtimeKeysFromEnv: [],
@@ -109,6 +113,25 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, DEPOSIT_SUCCESS_URL: "https://someone@chance.example/deposits/success" })).toEqual([expect.stringContaining("DEPOSIT_SUCCESS_URL must be a URL")]);
   });
 
+  it("takes the policy of the outgoing calls from the environment", () => {
+    const env = {
+      ...production,
+      PROVIDER_TIMEOUT_MS: "2000",
+      TRADING_TIMEOUT_MS: "1500",
+      KEYCLOAK_TIMEOUT_MS: "1000",
+      OUTGOING_ATTEMPTS: "2",
+      OUTGOING_RETRY_INITIAL_MS: "50",
+      OUTGOING_RETRY_MAX_MS: "500",
+      OUTGOING_BUDGET_MS: "0",
+      OUTGOING_CIRCUIT_OPEN_MS: "5000",
+      OUTGOING_CONCURRENCY: "4",
+    };
+    expect(loadConfig(env)).toMatchObject({
+      timeouts: { providerMs: 2000, tradingMs: 1500, keycloakMs: 1000 },
+      outgoing: { attempts: 2, retryInitialMs: 50, retryMaxMs: 500, budgetMs: 0, breakerOpenMs: 5000, maxConcurrent: 4 },
+    });
+  });
+
   it("checks the integer settings against their ranges", () => {
     expect(problemsOf({ ...production, PORT: "0" })).toEqual(["PORT must be an integer from 1 to 65535"]);
     expect(problemsOf({ ...production, PORT: "80.5" })).toEqual(["PORT must be an integer from 1 to 65535"]);
@@ -116,6 +139,18 @@ describe("loadConfig", () => {
   });
 
   it.each([
+    ["DATABASE_STATEMENT_TIMEOUT_MS", "0"],
+    ["DATABASE_STATEMENT_TIMEOUT_MS", "60001"],
+    ["MAX_REQUESTS_IN_FLIGHT", "0"],
+    ["MAX_EVENT_LOOP_DELAY_MS", "19"],
+    ["PROVIDER_TIMEOUT_MS", "0"],
+    ["TRADING_TIMEOUT_MS", "60001"],
+    ["OUTGOING_ATTEMPTS", "0"],
+    ["OUTGOING_RETRY_INITIAL_MS", "0"],
+    ["OUTGOING_RETRY_MAX_MS", "0"],
+    ["OUTGOING_BUDGET_MS", "-1"],
+    ["OUTGOING_CIRCUIT_OPEN_MS", "99"],
+    ["OUTGOING_CONCURRENCY", "0"],
     ["OUTBOX_POLL_MS", "49"],
     ["OUTBOX_POLL_MS", "60001"],
     ["JOB_POLL_MS", "49"],

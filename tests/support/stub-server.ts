@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { listen } from "./ports.js";
 
 export interface Received {
   method: string;
@@ -8,6 +8,8 @@ export interface Received {
   path: string;
   headers: IncomingHttpHeaders;
   body: string;
+  /** How long the caller waited before it hung up; null when it got its answer or still waits. */
+  gaveUpAfterMs: number | null;
 }
 
 export interface Reply {
@@ -28,8 +30,7 @@ export class StubServer {
   private readonly server = createServer((request, response) => void this.handle(request, response));
 
   async start(): Promise<void> {
-    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    this.url = `http://127.0.0.1:${await listen(this.server)}`;
   }
 
   async stop(): Promise<void> {
@@ -51,7 +52,11 @@ export class StubServer {
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
-    const received = { method: request.method ?? "", path: request.url ?? "", headers: request.headers, body: Buffer.concat(chunks).toString("utf8") };
+    const received: Received = { method: request.method ?? "", path: request.url ?? "", headers: request.headers, body: Buffer.concat(chunks).toString("utf8"), gaveUpAfterMs: null };
+    const at = performance.now();
+    response.on("close", () => {
+      if (!response.writableFinished) received.gaveUpAfterMs = performance.now() - at;
+    });
     const reply = this.script(received, this.received.push(received) - 1);
     if (reply === null) return;
     const type = reply.status >= 400 ? "application/problem+json" : "application/json";

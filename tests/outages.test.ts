@@ -1,0 +1,424 @@
+import { Writable } from "node:stream";
+import type pg from "pg";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as MigrateModule from "../src/adapters/postgres/migrate.js";
+import { webhookSignature } from "../src/domain/webhook-signature.js";
+import type * as LoggerModule from "../src/logger.js";
+import { FakeNats } from "./support/fake-nats.js";
+import { FakePostgres } from "./support/fake-postgres.js";
+import { TENANT_A } from "./support/harness.js";
+import { freePort } from "./support/ports.js";
+import { StubServer } from "./support/stub-server.js";
+import type { Received, Reply } from "./support/stub-server.js";
+import { AUDIENCE, ISSUER, createTestKeys } from "./support/tokens.js";
+
+// src/main.ts as it runs, with neighbours that fail. What the modules do is tested next to them; here it is that the
+// service really uses them, with the settings it was given, and that no money gets stuck between two of them. No Docker:
+// the neighbours are small servers on local ports, and the migrations, which need a real database, are left out.
+
+const seen = vi.hoisted(() => ({ migrationPools: [] as pg.Pool[], failingMigrations: 0, logs: [] as Record<string, unknown>[] }));
+
+vi.mock("../src/adapters/postgres/migrate.js", async (original) => ({
+  ...(await original<typeof MigrateModule>()),
+  runMigrations: (pool: pg.Pool) => {
+    seen.migrationPools.push(pool);
+    return seen.migrationPools.length <= seen.failingMigrations ? Promise.reject(new Error("the database system is starting up")) : Promise.resolve();
+  },
+}));
+
+vi.mock("../src/logger.js", async (original) => {
+  const { createLogger } = await original<typeof LoggerModule>();
+  const keep = new Writable({
+    write: (chunk: Buffer, _encoding, done) => {
+      seen.logs.push(JSON.parse(chunk.toString("utf8")) as Record<string, unknown>);
+      done();
+    },
+  });
+  return { createLogger: (level: string) => createLogger(level, keep) };
+});
+
+// A busy machine, not the service, decides how long these take; only a test that hangs gets this far.
+const PATIENT = { timeout: 20_000, interval: 10 };
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+const DAY_MS = 86_400_000;
+const WEBHOOK_SECRET = "only-in-tests";
+const FAST_RETRIES = { OUTGOING_RETRY_INITIAL_MS: "1", OUTGOING_RETRY_MAX_MS: "2" };
+const NEIGHBOURS = ["DATABASE_URL", "NATS_URL", "PROVIDER_BASE_URL", "PROVIDER_API_KEY", "WEBHOOK_SECRET", "TRADING_BASE_URL", "KEYCLOAK_TOKEN_URL", "KEYCLOAK_CLIENT_SECRET", "RUNTIME_CONFIG_DIR", "FORCE_PAYOUT_FAILURE"];
+
+/** The body of an answer, a problem too: its `status` says enough. */
+type Answer = Record<string, unknown> & { id: string };
+
+const cleanups: (() => Promise<unknown>)[] = [];
+const exits: unknown[] = [];
+const logged = (message: string) => seen.logs.filter(({ msg }) => msg === message);
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Stops the clock the service reads, so that only `later` makes something due; its timers go on, and each look of vi.waitFor counts 10 ms. */
+const stopTheClock = () => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+/** "silent" takes requests and never answers. */
+type State = "up" | "down" | "silent";
+
+/** An HTTP neighbour that answers with `up` while it is up. */
+async function neighbour(up: (request: Received) => Reply) {
+  const server = new StubServer();
+  const it = { state: "up" as State, url: "", received: server.received, keys: () => server.received.flatMap(({ headers }) => headers["idempotency-key"] ?? []), stop: () => server.stop() };
+  server.answer((request) => (it.state === "silent" ? null : it.state === "down" ? { status: 503 } : up(request)));
+  await server.start();
+  it.url = server.url;
+  cleanups.push(it.stop);
+  return it;
+}
+
+/** The caller hung up before the 3 s an attempt has by default. */
+const gaveUpEarly = ({ gaveUpAfterMs }: Received) => gaveUpAfterMs !== null && gaveUpAfterMs < 2900;
+
+/** The payment provider: one object per Idempotency-Key, whose status a test sets with `settle`. */
+async function paymentProvider() {
+  const made = new Map<string, Record<string, unknown>>();
+  const provider = await neighbour(({ method, path, headers, body }) => {
+    if (method === "GET") {
+      const object = [...made.values()].find(({ id }) => path.endsWith(`/${String(id)}`));
+      return object === undefined ? { status: 404 } : { status: 200, json: object };
+    }
+    const key = String(headers["idempotency-key"]);
+    const payout = path === "/v1/payouts";
+    const id = `${payout ? "po" : "cs"}_${key}`;
+    const { amount, destination, metadata } = JSON.parse(body) as Record<string, unknown>;
+    if (!made.has(id)) made.set(id, { id, url: `http://pay.example/${id}`, status: payout ? "pending" : "open", amount, destination, metadata });
+    return { status: 201, json: made.get(id) };
+  });
+  const settle = (id: string, status: string) => {
+    made.get(id)!["status"] = status;
+  };
+  return Object.assign(provider, { settle, settings: { PROVIDER_BASE_URL: provider.url, PROVIDER_API_KEY: "only-in-tests", WEBHOOK_SECRET } });
+}
+
+const trading = () => neighbour(() => ({ status: 200, json: { status: "debited" } }));
+const tokenEndpoint = () => neighbour(() => ({ status: 200, json: { access_token: "service-token", expires_in: 300 } }));
+const tradingSettings = (debits: { url: string }, tokens: { url: string }) => ({ TRADING_BASE_URL: debits.url, KEYCLOAK_TOKEN_URL: `${tokens.url}/token`, KEYCLOAK_CLIENT_SECRET: "only-in-tests" });
+
+async function database() {
+  const postgres = new FakePostgres();
+  const url = await postgres.start();
+  cleanups.push(() => postgres.stop());
+  return Object.assign(postgres, { settings: { DATABASE_URL: url } });
+}
+
+/** A broker with the streams payments reads; `found` waits until the publisher and both consumers are at work there. */
+async function runningBroker() {
+  const broker = new FakeNats();
+  for (const stream of ["TENANTS", "TRADING"]) broker.addStream(stream);
+  const url = await broker.up();
+  cleanups.push(() => broker.down());
+  const found = () => vi.waitFor(() => expect([...logged("Consuming events"), ...logged("Connected to NATS, the stream is in place")]).toHaveLength(3), PATIENT);
+  return Object.assign(broker, { settings: { NATS_URL: url }, found });
+}
+
+describe("the running service while its neighbours fail", () => {
+  let keys: Awaited<ReturnType<typeof createTestKeys>>;
+  let keyServer: Awaited<ReturnType<typeof neighbour>>;
+
+  beforeAll(async () => {
+    keys = await createTestKeys();
+  });
+  beforeEach(async () => {
+    exits.length = 0;
+    Object.assign(seen, { migrationPools: [], failingMigrations: 0, logs: [] });
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      exits.push(code);
+      return undefined as never;
+    });
+    const jwks = await keys.jwks();
+    keyServer = await neighbour(() => ({ status: 200, json: jwks }));
+  });
+  afterEach(async () => {
+    // The service first: it still talks to the neighbours.
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** Imports main.ts, which starts the service. `stop` sends SIGTERM and waits for the exit; it runs after the test if the test did not. */
+  async function start(settings: Record<string, string>) {
+    const port = String(await freePort());
+    for (const name of NEIGHBOURS) vi.stubEnv(name, "");
+    const common = { APP_ENV: "local", LOG_LEVEL: "info", MAX_EVENT_LOOP_DELAY_MS: "10000", OUTBOX_POLL_MS: "50", JOB_POLL_MS: "50" };
+    const auth = { AUTH_ISSUER: ISSUER, AUTH_AUDIENCE: AUDIENCE, AUTH_JWKS_URL: `${keyServer.url}/certs` };
+    const tenants = settings["DATABASE_URL"] === undefined ? { LOCAL_TENANT_IDS: TENANT_A } : {};
+    const env = { ...common, ...auth, ...tenants, PORT: port, METRICS_PORT: String(await freePort()), ...settings };
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+
+    const signals = ["SIGTERM", "SIGINT"] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    const stop = async () => {
+      process.emit("SIGTERM");
+      await vi.waitFor(() => expect(exits).toEqual([0]), PATIENT);
+      signals.forEach((signal, index) => {
+        for (const listener of process.listeners(signal)) if (!before[index]?.includes(listener)) process.off(signal, listener);
+      });
+    };
+
+    vi.resetModules();
+    await import("../src/main.js");
+    const base = `http://127.0.0.1:${port}`;
+    await vi.waitFor(async () => expect((await fetch(`${base}/health/startup`)).status).toBe(200), PATIENT);
+    cleanups.push(stop);
+
+    const token = await keys.sign({ roles: ["trader"], organization: [TENANT_A], expiresIn: 30 * 86_400 });
+    const send = async (path: string, init: RequestInit): Promise<Answer> => {
+      const response = await fetch(`${base}${path}`, init);
+      const body = (await response.json()) as Answer;
+      return { ...body, retryAfter: response.headers.get("retry-after") };
+    };
+    const get = (path: string) => send(path, { headers: { authorization: `Bearer ${token}` } });
+    const post = (path: string, idempotencyKey: string) =>
+      send(path, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": idempotencyKey }, body: JSON.stringify({ amount: 500 }) });
+    const webhook = (type: string, object: string, id: string) => {
+      const body = JSON.stringify({ id: `evt_${id}`, type, data: { object, id } });
+      const t = String(Math.floor(Date.now() / 1000));
+      const signature = `t=${t},v1=${webhookSignature(WEBHOOK_SECRET, t, Buffer.from(body)).toString("hex")}`;
+      return send("/v1/webhooks/payment-provider", { method: "POST", headers: { "content-type": "application/json", "provider-signature": signature }, body });
+    };
+    return { get, stop, webhook, deposit: (key: string) => post("/v1/deposits", key), withdraw: (key: string) => post("/v1/withdrawals", key) };
+  }
+
+  /** A deposit nobody has made; the answer shows how far a request got. */
+  const SOME_DEPOSIT = "/v1/deposits/018f3c1e-7a00-7000-8000-000000000001";
+
+  it("goes on verifying tokens when the signing keys are due and the identity provider is down", async () => {
+    stopTheClock();
+    const { get } = await start({});
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ status: 404, code: "deposit_not_found" });
+
+    await keyServer.stop();
+    later(11 * 60_000);
+
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ status: 404, code: "deposit_not_found" });
+    await vi.waitFor(() => expect(logged("The signing keys cannot be fetched again; the last ones stand in")).toHaveLength(1), PATIENT);
+  });
+
+  it("answers 503 while the database hangs or is gone, refuses what is over the limit at once, never a probe, and recovers", async () => {
+    const postgres = await database();
+    const { get } = await start({ ...postgres.settings, DATABASE_STATEMENT_TIMEOUT_MS: "2000", MAX_REQUESTS_IN_FLIGHT: "2" });
+    // It answers that it has no such tenant.
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ code: "tenant_not_ready" });
+    expect(postgres.parameters.at(-1)).toMatchObject({ statement_timeout: "2000", idle_in_transaction_session_timeout: "10000" });
+
+    // Two get a place and wait for the database. The third, whichever that is, hears at once that it is one too many.
+    postgres.silent = true;
+    let waiting = 3;
+    const answers = Array.from({ length: 3 }, () => get(SOME_DEPOSIT).finally(() => (waiting -= 1)));
+    expect(await Promise.race(answers)).toMatchObject({ status: 503, code: "overloaded", retryAfter: "2" });
+    expect(await get("/health/live")).toMatchObject({ status: "up" });
+    expect(waiting).toBe(2);
+    const late = (await Promise.all(answers)).filter(({ code }) => code !== "overloaded");
+    expect(late).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ status: 503, code: "database_unavailable", retryAfter: "5" }) as unknown));
+
+    postgres.silent = false;
+    await vi.waitFor(async () => expect(await get(SOME_DEPOSIT)).toMatchObject({ code: "tenant_not_ready" }), PATIENT);
+
+    await postgres.stop();
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ status: 503, code: "database_unavailable" });
+    expect(await get("/health/ready")).toMatchObject({ status: 503, code: "not_ready" });
+    expect(await get("/health/live")).toMatchObject({ status: "up" });
+    expect(exits).toEqual([]);
+  });
+
+  it("outlives the loss of its idle database connections", async () => {
+    const postgres = await database();
+    const { get } = await start({ ...postgres.settings, OUTBOX_POLL_MS: "60000", JOB_POLL_MS: "60000" });
+    await vi.waitFor(() => expect(postgres.statements.some(({ text }) => text.includes("shared.provider_events"))).toBe(true), PATIENT);
+    expect(await get("/health/ready")).toMatchObject({ status: "up" });
+
+    postgres.dropConnections();
+
+    await vi.waitFor(() => expect(logged("An idle database connection failed").length).toBeGreaterThan(0), PATIENT);
+    // The pool may still hold another one that is as dead: that costs a probe, not the process.
+    await vi.waitFor(async () => expect(await get("/health/ready")).toMatchObject({ status: "up" }), PATIENT);
+    expect(exits).toEqual([]);
+  });
+
+  it("waits for a database that is still starting, and migrates it over a connection without limits", async () => {
+    const postgres = await database();
+    seen.failingMigrations = 1;
+    await start(postgres.settings);
+
+    expect(seen.migrationPools).toHaveLength(2);
+    const [pool] = seen.migrationPools;
+    expect(pool?.options).not.toHaveProperty("statement_timeout");
+    expect(pool?.options).not.toHaveProperty("query_timeout");
+    expect(pool?.ended).toBe(true);
+  });
+
+  it("purges what is older than STREAM_MAX_AGE_DAYS, and the ids of handled events a day later", async () => {
+    stopTheClock();
+    const now = Date.now();
+    const postgres = await database();
+    await start({ ...postgres.settings, STREAM_MAX_AGE_DAYS: "60" });
+
+    const ageOf = (table: string) => {
+      const [purge] = postgres.statements.filter(({ text }) => text.startsWith(`DELETE FROM ${table} `));
+      return purge && Math.round((now - new Date(purge.values[0] ?? "").getTime()) / DAY_MS);
+    };
+    await vi.waitFor(() => expect(["shared.outbox", "shared.inbox", "shared.provider_events"].map(ageOf)).toEqual([60, 61, 61]), PATIENT);
+  });
+
+  it("limits its calls to the provider as the settings say, and every deposit ends once the provider is back", async () => {
+    stopTheClock();
+    const provider = await paymentProvider();
+    provider.state = "silent";
+    const { get, deposit, webhook } = await start({ ...provider.settings, ...FAST_RETRIES, PROVIDER_TIMEOUT_MS: "1500", OUTGOING_ATTEMPTS: "2", OUTGOING_CONCURRENCY: "1" });
+
+    let answered = false;
+    const first = deposit("first").finally(() => (answered = true));
+    await vi.waitFor(() => expect(provider.received).toHaveLength(1), PATIENT);
+    expect(await deposit("second")).toMatchObject({ status: 503, code: "provider_unavailable", retryAfter: "10" });
+    expect(answered).toBe(false);
+    expect(await first).toMatchObject({ status: 503, code: "provider_unavailable", retryAfter: "10" });
+    // Two attempts for the first one, with one key; nothing was sent for the second.
+    expect(provider.received).toHaveLength(2);
+    expect(new Set(provider.keys()).size).toBe(1);
+    await vi.waitFor(() => expect(provider.received.every(gaveUpEarly)).toBe(true), PATIENT);
+
+    provider.state = "up";
+    const { id, ...finished } = await deposit("first");
+    expect(finished).toMatchObject({ status: "pending", checkoutUrl: `http://pay.example/cs_${id}` });
+    expect(new Set(provider.keys())).toEqual(new Set([id]));
+
+    // Nobody asks for the second one again: the job finds it.
+    later(61_000);
+    await vi.waitFor(() => expect(new Set(provider.keys()).size).toBe(2), PATIENT);
+    await vi.waitFor(async () => expect(await deposit("second")).toMatchObject({ status: "pending", checkoutUrl: expect.any(String) }), PATIENT);
+
+    provider.settle(`cs_${id}`, "completed");
+    await vi.waitFor(async () => {
+      // Refused while the job has the only place; the provider sends it again too.
+      await webhook("checkout.session.completed", "checkout_session", `cs_${id}`);
+      expect(await get(`/v1/deposits/${id}`)).toMatchObject({ status: "succeeded" });
+    }, PATIENT);
+    await vi.waitFor(() => expect(logged("Published an event in memory")).toEqual([expect.objectContaining({ type: "si.chance.payments.DepositSucceeded.v1" })]), PATIENT);
+  });
+
+  it("limits its calls to trading as the settings say: what was sent is debited once, what was not is rejected", async () => {
+    stopTheClock();
+    const [provider, debits, tokens] = [await paymentProvider(), await trading(), await tokenEndpoint()];
+    debits.state = "silent";
+    const { get, withdraw } = await start({
+      ...provider.settings,
+      ...tradingSettings(debits, tokens),
+      ...FAST_RETRIES,
+      TRADING_TIMEOUT_MS: "1500",
+      OUTGOING_ATTEMPTS: "2",
+      OUTGOING_CONCURRENCY: "1",
+    });
+
+    let answered = false;
+    const first = withdraw("first").finally(() => (answered = true));
+    await vi.waitFor(() => expect(debits.received).toHaveLength(1), PATIENT);
+    const refused = await withdraw("second");
+    expect(refused).toMatchObject({ status: 503, code: "trading_unavailable", withdrawalId: expect.any(String) });
+    expect(answered).toBe(false);
+    const { id, status } = await first;
+    expect(status).toBe("requested");
+    expect(debits.keys()).toEqual([id, id]);
+    await vi.waitFor(() => expect(debits.received.every(gaveUpEarly)).toBe(true), PATIENT);
+    expect(await get(`/v1/withdrawals/${String(refused["withdrawalId"])}`)).toMatchObject({ status: "rejected", reason: "trading_unavailable" });
+
+    // Trading may have made the debit: only the job may ask again, with the same key, and then sends the payout.
+    debits.state = "up";
+    later(2000);
+    await vi.waitFor(() => expect(provider.keys()).toEqual([id]), PATIENT);
+    provider.settle(`po_${id}`, "paid");
+    await vi.waitFor(async () => {
+      later(10_000);
+      expect(await get(`/v1/withdrawals/${id}`)).toMatchObject({ status: "paid_out" });
+    }, PATIENT);
+    expect(debits.keys()).toEqual([id, id, id]);
+    expect(provider.keys()).toEqual([id]);
+  });
+
+  it("gives Keycloak's token endpoint a timeout and a circuit of its own", async () => {
+    stopTheClock();
+    const [debits, tokens] = [await trading(), await tokenEndpoint()];
+    tokens.state = "silent";
+    const { withdraw } = await start({ ...tradingSettings(debits, tokens), ...FAST_RETRIES, KEYCLOAK_TIMEOUT_MS: "1000", OUTGOING_ATTEMPTS: "10", OUTGOING_CIRCUIT_OPEN_MS: "1000" });
+
+    // Five failures open the circuit, which ends the attempts; trading never heard of the withdrawal.
+    expect(await withdraw("first")).toMatchObject({ status: 503, code: "trading_unavailable" });
+    expect(tokens.received).toHaveLength(5);
+    expect(debits.received).toEqual([]);
+
+    tokens.state = "up";
+    expect(await withdraw("second")).toMatchObject({ status: 503, code: "trading_unavailable" });
+    later(1000);
+    expect(await withdraw("third")).toMatchObject({ status: "debited" });
+    await vi.waitFor(() => expect(tokens.received.slice(0, 5).every(gaveUpEarly)).toBe(true), PATIENT);
+  });
+
+  it("starts and serves without its broker, and finds it when it comes", async () => {
+    const [provider, port] = [await paymentProvider(), await freePort()];
+    const { deposit, webhook } = await start({ ...provider.settings, NATS_URL: `nats://127.0.0.1:${port}` });
+    const { id } = await deposit("paid");
+    provider.settle(`cs_${id}`, "completed");
+    expect(await webhook("checkout.session.completed", "checkout_session", `cs_${id}`)).toMatchObject({ status: "processed" });
+    // The event waits in the outbox.
+    await vi.waitFor(() => expect(logged("Could not publish an event").length).toBeGreaterThan(1), PATIENT);
+
+    const broker = new FakeNats();
+    await broker.up(port);
+    cleanups.splice(-1, 0, () => broker.down());
+
+    await vi.waitFor(() => expect(broker.subjectsIn("PAYMENTS")).toEqual([`chance.payments.DepositSucceeded.${TENANT_A}`]), PATIENT);
+    await vi.waitFor(() => expect(new Set(broker.names)).toEqual(new Set(["payments", "payments-consumers"])), PATIENT);
+  });
+
+  it("stops in time, and not by force, while its broker hangs", async () => {
+    const broker = await runningBroker();
+    const { stop } = await start(broker.settings);
+    await broker.found();
+
+    broker.silent = true;
+    await stop();
+    cleanups.pop();
+  });
+
+  it("answers that it shuts down for SHUTDOWN_DELAY_MS, still serves, and lets a job finish what it began", async () => {
+    stopTheClock();
+    const provider = await paymentProvider();
+    provider.state = "down";
+    const { get, stop, deposit } = await start({ ...provider.settings, OUTGOING_ATTEMPTS: "1", PROVIDER_TIMEOUT_MS: "9000", SHUTDOWN_DELAY_MS: "2000" });
+    expect(await deposit("waiting")).toMatchObject({ status: 503 });
+    provider.state = "silent";
+    later(61_000);
+    await vi.waitFor(() => expect(provider.received).toHaveLength(2), PATIENT);
+
+    const stopped = stop();
+    cleanups.pop();
+    expect(await get("/health/ready")).toMatchObject({ status: 503, code: "shutting_down" });
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ status: 404 });
+    await vi.waitFor(() => expect(get("/health/live")).rejects.toThrow(), PATIENT);
+    // The job still waits for the provider's answer.
+    await pause(200);
+    expect(exits).toEqual([]);
+
+    await provider.stop();
+    await stopped;
+    expect(logged("The payment provider failed a deposit check; it is tried again later")).toHaveLength(1);
+  });
+
+  it("leaves nothing running behind when it stops", async () => {
+    const [postgres, broker] = [await database(), await runningBroker()];
+    const { stop } = await start({ ...postgres.settings, ...broker.settings });
+    await broker.found();
+    await stop();
+    cleanups.pop();
+
+    await vi.waitFor(() => expect({ broker: broker.open, database: postgres.open }).toEqual({ broker: 0, database: 0 }), PATIENT);
+    await pause(400);
+    expect(seen.logs.at(-1)).toMatchObject({ msg: "Stopped" });
+  });
+});

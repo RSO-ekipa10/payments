@@ -1,3 +1,4 @@
+import { BrokenCircuitError } from "cockatiel";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ClientCredentialsToken } from "../../src/adapters/keycloak/client-credentials-token.js";
 import { StubServer } from "../support/stub-server.js";
@@ -67,10 +68,21 @@ describe("ClientCredentialsToken", () => {
 
   it("gives up on a token endpoint that does not answer, and asks again next time", async () => {
     keycloak.answer(() => null);
-    const tokens = source(50);
+    const tokens = source(1000);
     await expect(tokens.token()).rejects.toMatchObject({ name: "TimeoutError" });
 
     keycloak.answer({ status: 200, json: { access_token: "late", expires_in: 300 } });
     expect(await tokens.token()).toBe("late");
+  });
+
+  it("asks a failing Keycloak no more once its circuit is open, however many tokens came from the cache before", async () => {
+    const tokens = new ClientCredentialsToken({ tokenUrl: `${keycloak.url}${PATH}`, clientId: "payments", clientSecret: "only-in-tests", nowMs: () => nowMs, breakerOpenMs: 60_000 });
+    for (let n = 0; n < 30; n += 1) await tokens.token();
+    keycloak.answer({ status: 503, headers: { "retry-after": "4" } });
+    nowMs += 300_000;
+
+    for (let n = 0; n < 4; n += 1) await expect(tokens.token()).rejects.toMatchObject({ status: 503, retryAfterMs: 4000 });
+    await expect(tokens.token()).rejects.toBeInstanceOf(BrokenCircuitError);
+    expect(keycloak.received).toHaveLength(4);
   });
 });

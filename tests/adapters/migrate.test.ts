@@ -13,10 +13,11 @@ const NOW = new Date("2026-11-01T10:00:00.000Z");
 
 /** A client that records each statement and answers the two reads the runner makes. */
 function recordingDb(recorded: { version: string; checksum: string }[] = []) {
-  const statements: { sql: string; values: unknown[] | undefined }[] = [];
+  const statements: { sql: string; values: unknown[] | undefined; query_timeout?: number }[] = [];
   const db = {
-    query: (sql: string, values?: unknown[]) => {
-      statements.push({ sql, values });
+    query: (statement: string | { text: string; values: unknown[]; query_timeout: number }, parameters?: unknown[]) => {
+      const { text: sql, values, ...limits } = typeof statement === "string" ? { text: statement, values: parameters } : statement;
+      statements.push({ sql, values, ...limits });
       if (sql.startsWith("SELECT version, checksum")) return Promise.resolve({ rows: recorded });
       if (sql.includes("current_setting('search_path')")) return Promise.resolve({ rows: [{ path: '"$user", public' }] });
       return Promise.resolve({ rows: [] });
@@ -78,7 +79,9 @@ describe("provisionTenantSchema", () => {
 
     const steps = statements.map(({ sql, values }) => (sql.includes("set_config") ? `path ${String(values?.[0])}` : sql.split(" (")[0]));
     expect(steps).toEqual([
+      "SET LOCAL statement_timeout = 50000",
       "SELECT pg_advisory_xact_lock($1)",
+      "SET LOCAL statement_timeout TO DEFAULT",
       `CREATE SCHEMA IF NOT EXISTS "${SCHEMA_A}"`,
       `CREATE TABLE IF NOT EXISTS "${SCHEMA_A}".schema_migrations`,
       `SELECT version, checksum FROM "${SCHEMA_A}".schema_migrations`,
@@ -94,6 +97,8 @@ describe("provisionTenantSchema", () => {
       `INSERT INTO "${SCHEMA_A}".schema_migrations`,
       "INSERT INTO shared.tenant_registry",
     ]);
+    // Only the wait for the lock gets more time than the pool's statements, from pg as well as from the server.
+    expect(statements.filter(({ query_timeout }) => query_timeout !== undefined)).toEqual([{ sql: "SELECT pg_advisory_xact_lock($1)", values: [726_001], query_timeout: 51_000 }]);
     // Inside the caller's transaction: no BEGIN or COMMIT of its own.
     expect(statements.some(({ sql }) => /^(BEGIN|COMMIT)/.test(sql))).toBe(false);
     expect(statements.at(-1)?.values).toEqual([TENANT_A, SCHEMA_A, NOW]);

@@ -73,10 +73,13 @@ export class InsufficientCredits extends Conflict {
   }
 }
 
-/** How long a caller waits after the circuit to trading was found open. */
+/** How long a caller waits after trading could not even be asked. */
 export const TRADING_RETRY_AFTER_SECONDS = 10;
 
-/** The circuit to trading was open before anything was sent, so nothing was debited; the withdrawal is stored as rejected. */
+/**
+ * Nothing could be sent to trading (its circuit was open, or too many debits were under way), so nothing was debited. The
+ * withdrawal is stored as rejected: a new one, with another Idempotency-Key, is the way on.
+ */
 export class TradingUnavailable extends Unavailable {
   constructor(readonly withdrawalId: string) {
     super("trading_unavailable", "Trading cannot be reached right now and nothing was debited; try again shortly", TRADING_RETRY_AFTER_SECONDS);
@@ -91,7 +94,10 @@ export class UnprocessableEvent extends Error {
   }
 }
 
-/** The provider cannot be used now: no answer, too slow, 429, 5xx, an answer the contract does not know, an open circuit. */
+/**
+ * The provider cannot be used now: no answer, too slow, 429, 5xx, an answer the contract does not know, an open circuit,
+ * too many calls under way.
+ */
 export class PaymentProviderUnavailable extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

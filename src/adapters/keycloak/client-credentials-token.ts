@@ -1,4 +1,5 @@
-import { UnexpectedStatus, isObject, parseJson } from "../http/resilience.js";
+import { UnexpectedStatus, circuitPolicy, isObject, parseJson, retryAfterMs } from "../http/resilience.js";
+import type { ResilienceSettings } from "../http/resilience.js";
 
 /** A service token for payments' own calls; the trading client takes any source that has these two. */
 export interface TokenSource {
@@ -7,7 +8,7 @@ export interface TokenSource {
   forget(): void;
 }
 
-export interface ClientCredentialsSettings {
+export interface ClientCredentialsSettings extends Pick<ResilienceSettings, "breakerAfter" | "breakerOpenMs"> {
   /** The realm's token endpoint, e.g. http://identity:8080/realms/chance/protocol/openid-connect/token. */
   tokenUrl: string;
   clientId: string;
@@ -26,22 +27,26 @@ const ASSUMED_LIFETIME_S = 60;
 /**
  * The client-credentials token of the Keycloak client "payments", cached until shortly before it expires. Callers who
  * ask at the same time share one request, which has a timeout of its own: one caller giving up never fails the others.
- * A failure is thrown as it is (the network's error, UnexpectedStatus); the caller's policy decides about retries.
+ * The circuit counts requests only: tokens from the cache would pass for successes and keep it closed when Keycloak
+ * fails. A failure is thrown as it is (the network's error, UnexpectedStatus, an open circuit); the caller's policy
+ * decides about retries.
  */
 export class ClientCredentialsToken implements TokenSource {
   private readonly http: typeof fetch;
   private readonly nowMs: () => number;
+  private readonly circuit;
   private cached: { value: string; renewAtMs: number } | null = null;
   private pending: Promise<string> | null = null;
 
   constructor(private readonly settings: ClientCredentialsSettings) {
     this.http = settings.fetch ?? fetch;
     this.nowMs = settings.nowMs ?? Date.now;
+    this.circuit = circuitPolicy(settings);
   }
 
   token(): Promise<string> {
     if (this.cached !== null && this.nowMs() < this.cached.renewAtMs) return Promise.resolve(this.cached.value);
-    this.pending ??= this.request().finally(() => {
+    this.pending ??= this.circuit.execute(() => this.request()).finally(() => {
       this.pending = null;
     });
     return this.pending;
@@ -61,7 +66,7 @@ export class ClientCredentialsToken implements TokenSource {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new UnexpectedStatus(response.status, null, "from the token endpoint");
+      throw new UnexpectedStatus(response.status, null, "from the token endpoint", retryAfterMs(response.headers));
     }
     const body = parseJson(await response.text());
     if (!isObject(body) || typeof body["access_token"] !== "string" || body["access_token"] === "") {

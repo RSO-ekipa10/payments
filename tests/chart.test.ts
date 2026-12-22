@@ -93,6 +93,20 @@ describe("the NetworkPolicy", () => {
   });
 });
 
+describe("the limits of the service", () => {
+  it("are in the chart and in the README under the names and with the defaults of src/config.ts", () => {
+    const read = (path: string): string => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+    const found = [...read("src/config.ts").matchAll(/integer\("((?:OUTGOING|MAX|DATABASE)_[A-Z_]+|[A-Z]+_TIMEOUT_MS)", ([\d_]+)/g)];
+    const names = found.map(([, name, fallback]) => [name ?? "", fallback?.replaceAll("_", "")] as const);
+
+    expect(names.length).toBeGreaterThanOrEqual(12);
+    for (const [name, fallback] of names) {
+      expect(values.env[name], `${name} in the chart`).toBe(fallback);
+      expect(read("README.md"), `${name} in the README`).toContain(`\`${name}\``);
+    }
+  });
+});
+
 describe("values.schema.json", () => {
   it("requires metrics.port, a port number and nothing beside it", () => {
     expect(schema.required).toContain("metrics");

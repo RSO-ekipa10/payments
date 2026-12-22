@@ -33,8 +33,8 @@ describe("FakeTrading", () => {
 
   it("answers scripted outcomes without touching a balance, and loses answers after debiting", async () => {
     const trading = new FakeTrading(1000);
-    trading.answerNext({ kind: "circuit_open" });
-    expect(await trading.debit(debit)).toEqual({ kind: "circuit_open" });
+    trading.answerNext({ kind: "not_sent", reason: "circuit open" });
+    expect(await trading.debit(debit)).toEqual({ kind: "not_sent", reason: "circuit open" });
     expect(trading.creditsOf(TENANT_A, "user-1")).toBe(1000);
 
     trading.loseNextAnswers();

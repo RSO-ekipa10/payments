@@ -13,7 +13,21 @@ type Queryable = Pick<pg.Pool, "query">;
 
 /** Records an id once; false when it was there already. */
 const recordOnce = async (db: Queryable, text: string, values: unknown[]): Promise<boolean> => (await db.query(text, values)).rowCount === 1;
-const removedBefore = async (db: Queryable, text: string, olderThan: Date): Promise<number> => (await db.query(text, [olderThan])).rowCount ?? 0;
+
+export const PURGE_BATCH = 5000;
+
+/**
+ * Deletes the rows of a shared table whose `column` is before `olderThan`; returns how many. In batches: one DELETE of
+ * everything that piled up while the service was down could run into the statement timeout, and so could every later one.
+ */
+export async function purge(db: Queryable, table: `shared.${string}`, column: string, olderThan: Date): Promise<number> {
+  const statement = `DELETE FROM ${table} WHERE ctid = ANY (ARRAY(SELECT ctid FROM ${table} WHERE ${column} < $1 LIMIT ${PURGE_BATCH}))`;
+  for (let purged = 0; ; ) {
+    const removed = (await db.query(statement, [olderThan])).rowCount ?? 0;
+    purged += removed;
+    if (removed < PURGE_BATCH) return purged;
+  }
+}
 
 export const inboxRepository = (db: Queryable): InboxRepository => ({
   markProcessed: (consumer, event, at) =>
@@ -23,7 +37,7 @@ export const inboxRepository = (db: Queryable): InboxRepository => ({
       event.type,
       at,
     ]),
-  purgeProcessed: (olderThan) => removedBefore(db, "DELETE FROM shared.inbox WHERE processed_at < $1", olderThan),
+  purgeProcessed: (olderThan) => purge(db, "shared.inbox", "processed_at", olderThan),
 });
 
 export const providerEventRepository = (db: Queryable): ProviderEventRepository => ({
@@ -34,7 +48,7 @@ export const providerEventRepository = (db: Queryable): ProviderEventRepository 
       event.objectId,
       at,
     ]),
-  purgeReceived: (olderThan) => removedBefore(db, "DELETE FROM shared.provider_events WHERE received_at < $1", olderThan),
+  purgeReceived: (olderThan) => purge(db, "shared.provider_events", "received_at", olderThan),
 });
 
 /** `provision` needs the connection of an open transaction: over the pool each statement would go to another one. */

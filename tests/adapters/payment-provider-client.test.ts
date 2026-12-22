@@ -11,7 +11,7 @@ const WITHDRAWAL_ID = "018f3c1e-7a00-7000-8000-00000000w001";
 const SESSION = "cs_000000000000000000000007";
 const PAYOUT = "po_000000000000000000000009";
 // Three attempts with waits of a few milliseconds.
-const QUICK = { timeoutMs: 400, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
+const QUICK = { timeoutMs: 5000, attempts: 3, retryInitialMs: 1, retryMaxMs: 5 };
 
 const checkout = { depositId: DEPOSIT_ID, tenantId: TENANT_A, amount: 2500, successUrl: "https://chance.example/deposits/success", cancelUrl: "https://chance.example/deposits/cancelled" };
 const payout = { withdrawalId: WITHDRAWAL_ID, tenantId: TENANT_A, userId: "user-7", amount: 1200 };
@@ -167,11 +167,35 @@ describe("PaymentProviderClient", () => {
     }
   });
 
-  it("tries a 503 and a 429 again with the same Idempotency-Key and takes the answer that comes", async () => {
-    provider.answerInTurn({ status: 503, json: { code: "capacity_exceeded" }, headers: { "retry-after": "60" } }, { status: 429, json: { code: "rate_limited" } }, { status: 201, json: payoutJson() });
+  it.each([
+    ["payout", WITHDRAWAL_ID, payoutJson(), (it: PaymentProviderClient) => it.createPayout(payout)],
+    ["checkout session", DEPOSIT_ID, sessionJson(), (it: PaymentProviderClient) => it.createCheckoutSession(checkout)],
+  ])("tries to create a %s again after a 503 and a 429, with the same Idempotency-Key and body on every attempt", async (_what, key, made, create) => {
+    provider.answerInTurn({ status: 503, json: { code: "capacity_exceeded" }, headers: { "retry-after": "0" } }, { status: 429, json: { code: "rate_limited" } }, { status: 201, json: made });
 
-    expect((await client().createPayout(payout)).id).toBe(PAYOUT);
-    expect(provider.received.map((request) => request.headers["idempotency-key"])).toEqual([WITHDRAWAL_ID, WITHDRAWAL_ID, WITHDRAWAL_ID]);
+    expect((await create(client())).id).toBe(made.id);
+    expect(provider.received.map((request) => request.headers["idempotency-key"])).toEqual([key, key, key]);
+    expect(new Set(provider.received.map((request) => request.body))).toHaveLength(1);
+  });
+
+  it("does not wait for a Retry-After that is longer than the whole call may take", async () => {
+    provider.answer({ status: 503, json: { code: "capacity_exceeded" }, headers: { "retry-after": "60" } });
+
+    await expect(client().createPayout(payout)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
+    expect(provider.received).toHaveLength(1);
+  });
+
+  it("is unavailable for a call over the limit of calls at the same time, sending nothing", async () => {
+    provider.answer(() => null);
+    const narrow = client({ maxConcurrent: 1, timeoutMs: 1000, attempts: 1 });
+    const slow = failureOf(narrow.getPayout(PAYOUT));
+
+    const refused = await failureOf(narrow.createPayout(payout));
+
+    expect(refused).toBeInstanceOf(PaymentProviderUnavailable);
+    expect((refused as Error).message).toContain("too many calls at the same time");
+    await slow;
+    expect(provider.received).toHaveLength(1);
   });
 
   it("is unavailable once every attempt failed: 5xx, a refused connection, no answer in time", async () => {
@@ -182,7 +206,7 @@ describe("PaymentProviderClient", () => {
     await expect(client({ baseUrl: await refusingUrl() }).getPayout(PAYOUT)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
 
     provider.answer(() => null);
-    await expect(client({ timeoutMs: 50, attempts: 2 }).getPayout(PAYOUT)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
+    await expect(client({ timeoutMs: 300, attempts: 2 }).getPayout(PAYOUT)).rejects.toBeInstanceOf(PaymentProviderUnavailable);
     expect(provider.received).toHaveLength(2);
   });
 

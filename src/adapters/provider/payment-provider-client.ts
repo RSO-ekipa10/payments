@@ -74,9 +74,9 @@ interface Call {
 }
 
 /**
- * The provider's REST API under one resilience policy: a timeout per attempt, retries with backoff and jitter, one
- * circuit breaker for all calls. A create call sends the deposit or withdrawal id as Idempotency-Key, so a retry
- * after a lost answer gets the first object back (200) instead of paying twice.
+ * The provider's REST API under one resilience policy, shared by all its calls. A create call sends the deposit or
+ * withdrawal id as Idempotency-Key on every attempt, and so does the job that repeats it later, so a retry after a lost
+ * answer gets the first object back (200) instead of paying twice.
  */
 export class PaymentProviderClient implements PaymentProvider {
   private readonly base: string;
