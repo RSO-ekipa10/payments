@@ -56,6 +56,8 @@ export interface Config {
   /** Null only in local mode: the service then keeps its data in memory. */
   databaseUrl: string | null;
   databasePoolMax: number;
+  /** The longest one statement may take, waits for a lock included. */
+  databaseStatementTimeoutMs: number;
   /** Null only in local mode: events are then logged instead of published. */
   natsUrl: string | null;
   provider: ProviderConfig | null;
@@ -90,7 +92,6 @@ export interface Config {
 
 /** Longest drain delay: with the 10 seconds a shutdown may take after it, it ends inside the chart's 30 seconds. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
-
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -222,6 +223,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel,
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
+    databaseStatementTimeoutMs: integer("DATABASE_STATEMENT_TIMEOUT_MS", 5000, 100, 60_000),
     natsUrl,
     provider,
     trading,

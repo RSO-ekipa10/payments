@@ -19,6 +19,8 @@ export interface WebDeps {
   webhook: WebhookOptions;
   /** Records the request metrics; left out, the application records none (most tests). */
   metrics?: { attach(app: FastifyInstance): void };
+  /** Whether an error of a use case is the store out of reach or too busy: a 503 then, not a 500. */
+  isUnavailable?: (error: unknown) => boolean;
 }
 
 export interface RegisteredRoute {
@@ -69,7 +71,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   // One hook for every answer, the 404 of a path no route matches included.
   deps.metrics?.attach(app);
 
-  registerProblemHandlers(app);
+  registerProblemHandlers(app, deps.isUnavailable);
   registerHealthRoutes(app, deps.health);
   // The money routes check a user token; the webhook has none, its signature stands in.
   registerMoneyRoutes(app, deps.useCases, deps.auth);

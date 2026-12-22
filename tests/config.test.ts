@@ -37,6 +37,7 @@ describe("loadConfig", () => {
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
+      databaseStatementTimeoutMs: 5000,
       localTenantIds: [],
       forcePayoutFailure: false,
       runtimeKeysFromEnv: [],
@@ -116,6 +117,8 @@ describe("loadConfig", () => {
   });
 
   it.each([
+    ["DATABASE_STATEMENT_TIMEOUT_MS", "0"],
+    ["DATABASE_STATEMENT_TIMEOUT_MS", "60001"],
     ["OUTBOX_POLL_MS", "49"],
     ["OUTBOX_POLL_MS", "60001"],
     ["JOB_POLL_MS", "49"],

@@ -2,8 +2,9 @@ import pg from "pg";
 import type { CloudEvent } from "../../domain/events.js";
 import type { Logger, OutboxRepository, OutboxRow, Repositories, Store, TenantRepositories } from "../../usecases/ports.js";
 import { tenantSchemaName } from "./migrate.js";
-import { depositRepository, inboxRepository, providerEventRepository, tenantRegistryRepository, withdrawalRepository } from "./postgres-repositories.js";
+import { depositRepository, inboxRepository, providerEventRepository, purge, tenantRegistryRepository, withdrawalRepository } from "./postgres-repositories.js";
 import { useTenantSchema } from "./tenant-scope.js";
+import { inTransaction, withClient } from "./with-client.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -60,9 +61,7 @@ function outboxRepository(db: Queryable): OutboxRepository {
     async markFailed(id, error) {
       await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
     },
-    async purgePublished(olderThan) {
-      return (await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan])).rowCount ?? 0;
-    },
+    purgePublished: (olderThan) => purge(db, "shared.outbox", "published_at", olderThan),
   };
 }
 
@@ -89,40 +88,38 @@ export class PostgresStore implements Store {
   }
 
   transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
-    return this.onOneConnection((client) => work(repositoriesOver(client, true, this.logger)));
+    return withClient(this.pool, (client) => inTransaction(client, () => work(repositoriesOver(client, true, this.logger))));
   }
 
   async tenantTransaction<T>(tenantId: string, work: (repositories: TenantRepositories) => Promise<T>): Promise<T> {
     // A crafted id is refused before it costs a connection (as a rejection: async); useTenantSchema checks it again.
     tenantSchemaName(tenantId);
-    return this.onOneConnection(async (client) => {
-      await useTenantSchema(client, tenantId);
-      const id = tenantId.toLowerCase();
-      return work({ ...repositoriesOver(client, true, this.logger), deposits: depositRepository(client, id), withdrawals: withdrawalRepository(client, id) });
-    });
+    return withClient(this.pool, (client) =>
+      inTransaction(client, async () => {
+        await useTenantSchema(client, tenantId);
+        const id = tenantId.toLowerCase();
+        return work({ ...repositoriesOver(client, true, this.logger), deposits: depositRepository(client, id), withdrawals: withdrawalRepository(client, id) });
+      }),
+    );
   }
 
   async ping(): Promise<void> {
     await this.pool.query("SELECT 1");
   }
-
-  /** BEGIN, the work, COMMIT on one connection; ROLLBACK when the work throws, and the connection goes back either way. */
-  private async onOneConnection<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work(client);
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      // A failed rollback must not hide why the work failed.
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
 }
 
-/** Short connect timeout: a request that waits for the database answers 500 quickly instead of hanging. */
-export const createPool = (connectionString: string, max: number): pg.Pool => new pg.Pool({ connectionString, max, connectionTimeoutMillis: 3000, idleTimeoutMillis: 30_000 });
+/**
+ * A connection that cannot be had within 3 s fails the request instead of queueing it forever, and so does a statement
+ * after `statementTimeoutMs`, waits for a row lock included. The server ends both, and a transaction nobody goes on
+ * with for twice as long, so neither holds one of the few connections for good.
+ */
+export function createPool(connectionString: string, max: number, statementTimeoutMs = 5000): pg.Pool {
+  return new pg.Pool({
+    connectionString,
+    max,
+    connectionTimeoutMillis: 3000,
+    idleTimeoutMillis: 30_000,
+    statement_timeout: statementTimeoutMs,
+    idle_in_transaction_session_timeout: 2 * statementTimeoutMs,
+  });
+}

@@ -1,6 +1,6 @@
 import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, RetentionPolicy, StorageType } from "@nats-io/jetstream";
 import type { JetStreamClient } from "@nats-io/jetstream";
-import { connect, nanos } from "@nats-io/transport-node";
+import { connect, deadline, nanos } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import { SUBJECT_PREFIX } from "../../domain/events.js";
 import type { CloudEvent } from "../../domain/events.js";
@@ -10,6 +10,9 @@ import { PUBLISHED_RETENTION_MS } from "../retention.js";
 export const STREAM_NAME = "PAYMENTS";
 // Within this window JetStream drops a message whose Nats-Msg-Id it has stored already.
 const DUPLICATE_WINDOW_MS = 2 * 60_000;
+// The relay publishes inside a transaction, and the database ends one that stands still for 10 s (createPool). A first
+// connection may take 20 s; this wait and the client's 5 s for the acknowledgement together stay below the limit.
+const CONNECTION_WAIT_MS = 3000;
 
 interface Connection {
   nc: NatsConnection;
@@ -34,10 +37,12 @@ export class NatsEventPublisher implements EventPublisher {
     private readonly logger: Logger,
     /** The stream's max age: STREAM_MAX_AGE_DAYS, the same in every service, and the outbox keeps rows as long. */
     private readonly maxAgeMs: number = PUBLISHED_RETENTION_MS,
+    private readonly connectionWaitMs: number = CONNECTION_WAIT_MS,
   ) {}
 
+  /** Fails when there is no connection in time; the attempt to connect goes on, and the next publish joins it. */
   async publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void> {
-    const { js } = await this.ready();
+    const { js } = await deadline(this.ready(), this.connectionWaitMs);
     await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId });
   }
 

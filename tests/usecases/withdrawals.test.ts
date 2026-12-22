@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { markDebited } from "../../src/domain/withdrawal.js";
 import type { DebitOutcome, DebitRequest } from "../../src/usecases/ports.js";
 import { Conflict, InsufficientCredits, NotFound, TenantNotReady, TradingUnavailable, ValidationFailed } from "../../src/usecases/errors.js";
+import { retryDebits } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, getWithdrawal, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -85,6 +86,27 @@ describe("requestWithdrawal", () => {
     expect(created).toBe(true);
     expect(withdrawal).toMatchObject({ status: "requested", debitAttempts: 1, lastError: "TimeoutError: the operation timed out" });
     expect(withdrawal.nextDebitAt).toEqual(new Date(saga.clock.now().getTime() + 2000));
+  });
+
+  it("leaves a debit it could not store to the job, which asks under the same id, and trading takes the credits once", async () => {
+    const saga = await setupSaga();
+    const transaction = saga.store.tenantTransaction.bind(saga.store);
+    whileDebiting(saga, () => {
+      const first = saga.trading.requests.length === 0;
+      if (first) saga.store.tenantTransaction = () => Promise.reject(new Error("Connection terminated unexpectedly"));
+      return Promise.resolve();
+    });
+    await expect(requestWithdrawal(saga.deps, tenantCaller(), request())).rejects.toThrow("Connection terminated");
+    saga.store.tenantTransaction = transaction;
+
+    const repeat = await requestWithdrawal(saga.deps, tenantCaller(), request());
+    expect(repeat).toMatchObject({ created: false, withdrawal: { status: "requested" } });
+    saga.clock.advanceMs(DEBIT_GRACE_MS);
+    await retryDebits(saga.deps, 10);
+
+    expect(saga.withdrawals()).toEqual([expect.objectContaining({ id: repeat.withdrawal.id, status: "debited" })]);
+    expect(saga.trading.requests.map((debit) => debit.withdrawalId)).toEqual([repeat.withdrawal.id, repeat.withdrawal.id]);
+    expect(saga.trading.creditsOf(TENANT_A, "user-1")).toBe(1_000_000 - 300);
   });
 
   it("leaves what the debit job stored meanwhile as it is", async () => {

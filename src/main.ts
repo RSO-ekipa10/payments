@@ -13,6 +13,7 @@ import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { TradingClient } from "./adapters/trading/trading-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
   let store: Store;
   let pool: pg.Pool | null = null;
   if (config.databaseUrl !== null) {
-    pool = createPool(config.databaseUrl, config.databasePoolMax);
+    pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
     await migrate(pool, logger);
     store = new PostgresStore(pool, logger);
@@ -162,6 +163,7 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     auth: {
       issuer: config.auth.issuer,
       audience: config.auth.audience,

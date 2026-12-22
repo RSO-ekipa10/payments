@@ -45,6 +45,9 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   none fetched in the last hour are at hand, so no token can be checked. The token may be fine, so it is no `401`. The
   keys are fetched again after 10 minutes; while that fails, the last ones stand in (`src/web/signing-keys.ts`), and an
   outage of the identity provider refuses only a token signed with a key they lack.
+- `503` `database_unavailable` with `Retry-After`: no connection within 3 s (the database is down, starting or its pool
+  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. The deposit or withdrawal may have been stored all the
+  same, so repeat the `POST` with the same `Idempotency-Key`, never with a new one. The jobs go on with what was stored.
 
 ## Flows
 
@@ -94,7 +97,9 @@ what they say.
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
-the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days).
+the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). While NATS is away a publish fails after 3 s without a
+connection or 5 s without an acknowledgement: the events wait in the outbox, and the relay tries again after a growing
+pause of up to 30 s.
 
 A deposit or withdrawal keeps the correlation id of the request that made it (the caller's `X-Correlation-Id`, or one
 made for the request). The debit at trading and the event that ends it carry that id as `correlationid`, also when a
@@ -131,7 +136,8 @@ then keeps data in memory and logs events.
 | `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
-| `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service |
+| `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000); migrations have no limit. A transaction may stand still for twice as long: keep that over the 8 s the relay may wait for NATS inside one |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,7 @@ import { RecordingLogger, TENANT_A } from "../support/harness.js";
 // The SQL itself runs against PostgreSQL in tests/integration. Here a connection that records each statement shows that
 // the tenant's schema is picked in one place, and only after the id was checked.
 
-class RecordingClient {
+class RecordingClient extends EventEmitter {
   readonly statements: { sql: string; values: unknown[] | undefined }[] = [];
   released = false;
   /** Tenants the registry knows, in lower case. */

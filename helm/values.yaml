@@ -41,6 +41,8 @@ env:
   AUTH_ROLES_CLAIM: realm_access.roles
   AUTH_TENANT_CLAIM: organization
   DATABASE_POOL_MAX: "5"
+  # One statement, waits for a row lock included; the caller gets a 503 instead of a request that hangs.
+  DATABASE_STATEMENT_TIMEOUT_MS: "5000"
   PROVIDER_BASE_URL: http://payment-provider:8080
   # Trading's debit, on trading's internal port, and the realm's token endpoint for the service token it wants.
   TRADING_BASE_URL: http://trading:8081

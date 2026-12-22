@@ -89,7 +89,10 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
   }
 }
 
-export function registerProblemHandlers(app: FastifyInstance): void {
+const DATABASE_RETRY_AFTER_SECONDS = "5";
+
+/** `isUnavailable` tells the errors of a store that is out of reach or too busy from those of the service itself. */
+export function registerProblemHandlers(app: FastifyInstance, isUnavailable: (error: unknown) => boolean = () => false): void {
   app.setNotFoundHandler((request, reply) => send(reply, problem(request, 404, "not_found", "No such resource")));
 
   app.setErrorHandler((error: FastifyError | HttpError | UseCaseError, request, reply) => {
@@ -117,6 +120,12 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       return send(reply, problem(request, status, clientErrorCode(status), error.message));
     }
     // The cause goes to the log only; the caller never sees internals.
+    if (isUnavailable(error)) {
+      request.log.warn({ err: error }, "The database cannot be used right now");
+      return send(reply, problem(request, 503, "database_unavailable", "The service's database is out of reach or too busy; try again shortly"), {
+        "retry-after": DATABASE_RETRY_AFTER_SECONDS,
+      });
+    }
     request.log.error({ err: error }, "Unhandled error");
     return send(reply, problem(request, 500, "internal_error", "The service failed to handle the request"));
   });
