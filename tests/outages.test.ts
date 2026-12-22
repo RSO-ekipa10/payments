@@ -1,14 +1,13 @@
-import { createServer } from "node:net";
-import type { AddressInfo } from "node:net";
 import { Writable } from "node:stream";
 import type pg from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as MigrateModule from "../src/adapters/postgres/migrate.js";
 import { webhookSignature } from "../src/domain/webhook-signature.js";
 import type * as LoggerModule from "../src/logger.js";
-import { FakeBroker } from "./support/fake-broker.js";
+import { FakeNats } from "./support/fake-nats.js";
 import { FakePostgres } from "./support/fake-postgres.js";
 import { TENANT_A } from "./support/harness.js";
+import { freePort } from "./support/ports.js";
 import { StubServer } from "./support/stub-server.js";
 import type { Received, Reply } from "./support/stub-server.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./support/tokens.js";
@@ -59,14 +58,6 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const stopTheClock = () => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
 /** "silent" takes requests and never answers. */
 type State = "up" | "down" | "silent";
 
@@ -114,6 +105,16 @@ async function database() {
   const url = await postgres.start();
   cleanups.push(() => postgres.stop());
   return Object.assign(postgres, { settings: { DATABASE_URL: url } });
+}
+
+/** A broker with the streams payments reads; `found` waits until the publisher and both consumers are at work there. */
+async function runningBroker() {
+  const broker = new FakeNats();
+  for (const stream of ["TENANTS", "TRADING"]) broker.addStream(stream);
+  const url = await broker.up();
+  cleanups.push(() => broker.down());
+  const found = () => vi.waitFor(() => expect([...logged("Consuming events"), ...logged("Connected to NATS, the stream is in place")]).toHaveLength(3), PATIENT);
+  return Object.assign(broker, { settings: { NATS_URL: url }, found });
 }
 
 describe("the running service while its neighbours fail", () => {
@@ -367,11 +368,22 @@ describe("the running service while its neighbours fail", () => {
     // The event waits in the outbox.
     await vi.waitFor(() => expect(logged("Could not publish an event").length).toBeGreaterThan(1), PATIENT);
 
-    const broker = new FakeBroker();
-    await broker.start(port);
-    cleanups.splice(-1, 0, () => broker.stop());
+    const broker = new FakeNats();
+    await broker.up(port);
+    cleanups.splice(-1, 0, () => broker.down());
 
+    await vi.waitFor(() => expect(broker.subjectsIn("PAYMENTS")).toEqual([`chance.payments.DepositSucceeded.${TENANT_A}`]), PATIENT);
     await vi.waitFor(() => expect(new Set(broker.names)).toEqual(new Set(["payments", "payments-consumers"])), PATIENT);
+  });
+
+  it("stops in time, and not by force, while its broker hangs", async () => {
+    const broker = await runningBroker();
+    const { stop } = await start(broker.settings);
+    await broker.found();
+
+    broker.silent = true;
+    await stop();
+    cleanups.pop();
   });
 
   it("answers that it shuts down for SHUTDOWN_DELAY_MS, still serves, and lets a job finish what it began", async () => {
@@ -399,11 +411,13 @@ describe("the running service while its neighbours fail", () => {
   });
 
   it("leaves nothing running behind when it stops", async () => {
-    const postgres = await database();
-    const { stop } = await start(postgres.settings);
+    const [postgres, broker] = [await database(), await runningBroker()];
+    const { stop } = await start({ ...postgres.settings, ...broker.settings });
+    await broker.found();
     await stop();
     cleanups.pop();
 
+    await vi.waitFor(() => expect({ broker: broker.open, database: postgres.open }).toEqual({ broker: 0, database: 0 }), PATIENT);
     await pause(400);
     expect(seen.logs.at(-1)).toMatchObject({ msg: "Stopped" });
   });

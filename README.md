@@ -150,7 +150,8 @@ Events are written to an outbox in the transaction of the change they report, an
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
 the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). While NATS is away a publish fails after 3 s without a
 connection or 5 s without an acknowledgement: the events wait in the outbox, and the relay tries again after a growing
-pause of up to 30 s.
+pause of up to 30 s, as the consumers do. A consumer that stops finishes the event in hand and gives the ones it had
+fetched back to NATS, so the next instance gets them at once.
 
 A deposit or withdrawal keeps the correlation id of the request that made it (the caller's `X-Correlation-Id`, or one
 made for the request). The debit at trading and the event that ends it carry that id as `correlationid`, also when a

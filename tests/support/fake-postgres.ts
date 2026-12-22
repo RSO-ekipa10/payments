@@ -1,5 +1,6 @@
 import { createServer } from "node:net";
-import type { AddressInfo, Socket } from "node:net";
+import type { Socket } from "node:net";
+import { listen } from "./ports.js";
 
 export interface Statement {
   text: string;
@@ -47,10 +48,14 @@ export class FakePostgres {
   private readonly sockets = new Set<Socket>();
   private readonly server = createServer((socket) => this.serve(socket));
 
+  /** How many connections there are now. */
+  get open(): number {
+    return this.sockets.size;
+  }
+
   /** Listens on a free port and returns the connection string. */
   async start(): Promise<string> {
-    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    return `postgres://user@127.0.0.1:${(this.server.address() as AddressInfo).port}/none`;
+    return `postgres://user@127.0.0.1:${await listen(this.server)}/none`;
   }
 
   dropConnections(): void {

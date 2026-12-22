@@ -8,8 +8,8 @@ import { inTransaction, withClient } from "./with-client.js";
 // Whoever migrates takes this advisory lock, so a start and a new tenant never migrate at the same time. Advisory keys
 // share one space per database; this service numbers its keys from 726001.
 const MIGRATION_LOCK_KEY = 726_001;
-// Under the minute after which the broker delivers a TenantCreated again that nobody acknowledged.
-const MIGRATION_LOCK_WAIT_MS = 50_000;
+/** Under the minute after which the broker delivers a TenantCreated again that nobody acknowledged. */
+export const MIGRATION_LOCK_WAIT_MS = 50_000;
 const MIGRATION_FILE = /^(\d{3,})_[a-z0-9_]+\.sql$/;
 
 export interface MigrationDirectories {

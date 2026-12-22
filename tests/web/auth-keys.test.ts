@@ -10,6 +10,7 @@ import { createUseCases } from "../../src/usecases/application.js";
 import { buildApp } from "../../src/web/app.js";
 import { signingKeys } from "../../src/web/signing-keys.js";
 import { NEVER_BUSY, addProbeRoutes, createCore, createHarness } from "../support/harness.js";
+import { freePort } from "../support/ports.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 
 // Signing keys that cannot be fetched are the identity provider's outage, not a wrong token: 503 with Retry-After,
@@ -187,12 +188,7 @@ describe("the resolver of production against a local key server", () => {
   });
 
   it("answers 503 when nothing listens at the address of the key server", async () => {
-    const closed = createServer();
-    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
-    const port = (closed.address() as AddressInfo).port;
-    await new Promise((resolve) => closed.close(resolve));
-
-    const response = await call({ handler: publishing, jwksUrl: `http://127.0.0.1:${port}/certs` });
+    const response = await call({ handler: publishing, jwksUrl: `http://127.0.0.1:${await freePort()}/certs` });
 
     expect(response.status).toBe(503);
     expect(response.body).toMatchObject({ status: 503, code: "identity_provider_unavailable" });

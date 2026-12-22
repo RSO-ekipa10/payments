@@ -1,8 +1,9 @@
 import { createServer } from "node:net";
-import type { AddressInfo, Socket } from "node:net";
+import type { Socket } from "node:net";
 import { describe, expect, it } from "vitest";
 import { createMigrationPool, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
+import { listen } from "../support/ports.js";
 
 const failing = (message: string, code?: unknown) => Object.assign(new Error(message), code === undefined ? {} : { code });
 
@@ -37,8 +38,7 @@ describe("databaseUnavailable", () => {
   it("knows what the driver throws when nothing listens, and when the only connection is taken by a silent server", async () => {
     const sockets: Socket[] = [];
     const silent = createServer((socket) => sockets.push(socket.on("error", () => undefined)));
-    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
-    const { port } = silent.address() as AddressInfo;
+    const port = await listen(silent);
     const pool = createPool(`postgres://user@127.0.0.1:${port}/none`, 1);
     pool.options.connectionTimeoutMillis = 50;
     const answers = await Promise.allSettled([pool.query("SELECT 1"), pool.query("SELECT 1")]);

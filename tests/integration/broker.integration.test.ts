@@ -6,7 +6,7 @@ import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { GenericContainer, Wait } from "testcontainers";
 import type { StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js";
 import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
 import { NatsEventConsumer } from "../../src/adapters/nats/nats-event-consumer.js";
@@ -101,6 +101,35 @@ describe("the consumers over NATS and PostgreSQL", () => {
     await expect(store.repositories.tenants.exists(tenant(1))).resolves.toBe(true);
     const inbox = await pool.query("SELECT count(*)::int AS n FROM shared.inbox WHERE consumer = $1 AND event_id = $2", [TENANT_CREATED_CONSUMER, "evt-tenant-1"]);
     expect(inbox.rows[0]).toEqual({ n: 1 });
+  });
+
+  it("stop after the event in hand and give the fetched ones back, so the next instance has them long before the minute is over", async () => {
+    await ensureStream("HANDOVER", "chance.handover");
+    const events = ["evt-1", "evt-2", "evt-3"];
+    for (const id of events) await publishEvent("chance.handover.Event", { id, type: "si.chance.test.Event.v1", tenantId: tenant(3), data: {} });
+    const handled: string[] = [];
+    let finish: () => void = () => undefined;
+    const instance = (work: () => Promise<void>) => {
+      const handler = ({ id }: { id: string }) => (handled.push(id), work());
+      const consumer = new NatsEventConsumer(natsUrl, logger, [{ stream: "HANDOVER", durable: "handover", filterSubject: "chance.handover.>", handler }]);
+      consumer.start();
+      return consumer;
+    };
+
+    const first = instance(() => new Promise((resolve) => (finish = resolve)));
+    await eventually(() => handled.length === 1);
+    // An event still on its way when the consumer stops is not given back; it comes again after the minute.
+    const { consumers } = await jetstreamManager(nats);
+    await vi.waitFor(async () => expect((await consumers.info("HANDOVER", "handover")).num_ack_pending).toBe(3), 15_000);
+    const stopping = first.stop();
+    finish();
+    await stopping;
+    expect(handled).toEqual(["evt-1"]);
+
+    const second = instance(() => Promise.resolve());
+    await eventually(() => handled.length === 3, 20_000);
+    await second.stop();
+    expect(handled.sort()).toEqual(events);
   });
 
   it("start while the TRADING stream is missing, keep trying, and refund a failed withdrawal once the stream and the event exist", async () => {
