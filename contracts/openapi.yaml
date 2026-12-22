@@ -97,6 +97,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/deposits/{id}:
@@ -124,6 +126,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/webhooks/payment-provider:
@@ -243,6 +247,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/withdrawals/{id}:
@@ -270,6 +276,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
@@ -401,6 +409,19 @@ components:
             $ref: '#/components/schemas/Problem'
     IdempotencyKeyReused:
       description: The Idempotency-Key came with another body before (code `idempotency_key_reused`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: |
+        The caller's organization already has its share of the service's requests in progress (code `tenant_busy`).
+        Nothing happened, and other organizations are still served; repeat the request after `Retry-After`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again
+          schema:
+            type: integer
       content:
         application/problem+json:
           schema:

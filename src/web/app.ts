@@ -3,6 +3,7 @@ import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
 import type { UseCases } from "../usecases/application.js";
+import { tenantOfRequest } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
 import { registerLoadShedding } from "./load-shedding.js";
 import type { LoadLimits } from "./load-shedding.js";
@@ -76,7 +77,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   deps.metrics?.attach(app);
 
   registerProblemHandlers(app, deps.isUnavailable);
-  registerLoadShedding(app, deps.load);
+  registerLoadShedding(app, deps.load, tenantOfRequest);
   registerHealthRoutes(app, deps.health);
   // The money routes check a user token; the webhook has none, its signature stands in.
   registerMoneyRoutes(app, deps.useCases, deps.auth);

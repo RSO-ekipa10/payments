@@ -34,6 +34,13 @@ describe("contracts/openapi.yaml", () => {
     expect(sorted(open)).toEqual(["GET /health/live", "GET /health/ready", "GET /health/startup", "POST /v1/webhooks/payment-provider"]);
   });
 
+  it("knows the 429 of a busy organization wherever a bearer token names one, so not on the webhook", () => {
+    for (const { route, operation } of operations) {
+      const expected = operation.security?.length === 0 ? undefined : { $ref: "#/components/responses/TooManyRequests" };
+      expect(operation.responses["429"], route).toEqual(expected);
+    }
+  });
+
   it("answers every error with problem details", () => {
     for (const { route, operation } of operations) {
       for (const [status, declared] of Object.entries(operation.responses).filter(([code]) => Number(code) >= 400)) {
