@@ -32,12 +32,13 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - Both `POST`s need an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer
   with what the first call made, as it is now; the same key with another body is `409` `idempotency_key_reused`.
 - `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
-  reached: the deposit then waits, and the same key finishes it. The payment page sends the buyer back to
-  `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
+  reached or has too many of our calls: the deposit then waits, and the same key finishes it. The payment page sends the
+  buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
-  answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when trading's circuit
-  was open. A rejection names the stored withdrawal (`withdrawalId`, `Location`). A repeat answers `202` while the
-  saga runs and `200` once it has ended.
+  answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
+  sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
+  answers it again, and another try needs a new key. Any other repeat answers `202` while the saga runs and `200` once
+  it has ended.
 - Errors are RFC 9457 problems whose `code` names the problem. What the HTTP layer refuses by itself has codes of its
   own: `413` `payload_too_large` (a body over 16 KiB), `415` `unsupported_media_type` (a body of a media type the
   service does not read, a form for example) and `414` `uri_too_long` (an id over 100 characters).
@@ -67,12 +68,16 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 
 **Withdrawal (a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
 withdrawal id) -> `paid_out`.
-- `rejected`: trading answered too few credits, or its circuit was open before anything was sent.
+- `rejected`: trading answered too few credits, or nothing could be sent to it (an open circuit, too many debits under
+  way), so nothing was debited.
 - `debited` -> `failed` -> `refunded`: the payout fails, `WithdrawalFailed` asks trading for the credits back, and
   trading's `WithdrawalRefunded` ends the saga.
 - A job repeats debits that got no final answer.
 - A second job sends the payouts: the withdrawal id is the provider's Idempotency-Key and the user id the payout's
   destination (no bank data). It reads each payout back until the provider settles it.
+- While the provider does not take payouts, they queue up here: the withdrawal stays `debited`, and the job tries again
+  after 5 s, then twice as long each time up to 5 minutes, always with the same Idempotency-Key. The user has no error,
+  only a later payout.
 - A payout whose create may have reached the provider is never given up, only retried, with an error line after many
   tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails.
 
@@ -83,6 +88,39 @@ stores the result only if nothing else got there first, so replicas never act tw
 itself, before the provider hears of it (reason `forced`), to show the compensation on demand. It never applies to a
 withdrawal whose payout may already exist. The provider's own `declinePayouts` test mode is a second, independent
 way.
+
+## Outgoing calls
+
+The calls to the provider and to trading run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel),
+from the outside in:
+
+1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (10), without a queue. A slow side takes these
+   ten at most, never every request.
+2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
+   pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
+   answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` (6 s) after the call began, so a silent
+   side costs about 9 s at most. Any other refusal is a result and is never repeated.
+3. **Circuit breaker:** it opens when more than half of the last 20 attempts failed (from the fifth on). For
+   `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once; after that two trial calls have to pass.
+4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS` or `TRADING_TIMEOUT_MS`; it ends the request itself.
+
+Every attempt that creates something carries the deposit's or withdrawal's id as its `Idempotency-Key`, and so does the
+job that goes on with it later: the other side makes one checkout session, one debit and one payout, however often it is
+asked. The gateway never repeats a request, so attempts do not multiply.
+
+A call that the limit or an open circuit refuses before its first attempt has sent nothing, and someone can always go on
+from what is stored:
+
+| Refused | What is left | Who goes on |
+|---|---|---|
+| Checkout session of a new deposit | `503`; the deposit is `pending` without a link | The user with the same key, or the job a minute later |
+| Debit of a new withdrawal | `503`; the withdrawal is `rejected`, nothing was debited | The user with a new key |
+| Debit repeated by the job | The withdrawal stays `requested` | The job, 2 s to a minute later |
+| Payout | The withdrawal stays `debited` | The job, 5 s to 5 minutes later |
+| Reading back the object of a webhook | `503`, and the event is not recorded | The provider, which sends it again, or the job |
+
+A debit refused after an attempt that got no answer is another matter: trading may have made it, so the withdrawal stays
+`requested` and the job asks again.
 
 ## Events
 
@@ -116,7 +154,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 |---|---|
 | `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
 | `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
-| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak (timeout, retries with backoff and jitter, circuit breaker), the runtime file's watcher, the metrics module, in-memory stores and fakes |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the runtime file's watcher, the metrics module, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
@@ -151,6 +189,12 @@ then keeps data in memory and logs events.
 | `TRADING_BASE_URL` | no | Trading's base URL for the debit; the chart uses `http://trading:8081`, trading's internal port. Set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |
+| `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
+| `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (10; 1 to 1000) |
+| `OUTGOING_ATTEMPTS` | no | Attempts per call, the first one included (3; 1 to 10) |
+| `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | no | The first and the longest pause between attempts (250 and 2000; 1 to 10000 and 1 to 60000) |
+| `OUTGOING_BUDGET_MS` | no | How long after its start a call may begin another attempt (6000; 0 to 60000) |
+| `OUTGOING_CIRCUIT_OPEN_MS` | no | How long an open circuit refuses every call (10000; 100 to 600000) |
 | `DEPOSIT_SUCCESS_URL`, `DEPOSIT_CANCEL_URL` | no | Where the payment page sends the buyer back (the web app's pages); a local run defaults to the web app's dev server on port 5173 |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
 | `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037); the chart sets it. Unset, no file is watched |

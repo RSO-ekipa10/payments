@@ -229,8 +229,8 @@ describe("POST /v1/withdrawals", () => {
     expect((await get(`/v1/withdrawals/${withdrawal?.id}`)).body).toMatchObject({ status: "rejected", reason: "insufficient_credits" });
   });
 
-  it("answers 503 trading_unavailable with Retry-After when trading's circuit is open, naming the stored withdrawal", async () => {
-    h.trading.answerNext({ kind: "circuit_open" });
+  it("answers 503 trading_unavailable with Retry-After when nothing could be sent to trading, naming the stored withdrawal", async () => {
+    h.trading.answerNext({ kind: "not_sent", reason: "circuit open" });
 
     const response = await withdraw();
 

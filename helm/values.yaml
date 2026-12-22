@@ -51,6 +51,18 @@ env:
   TRADING_BASE_URL: http://trading:8081
   KEYCLOAK_TOKEN_URL: http://identity:8080/realms/chance/protocol/openid-connect/token
   KEYCLOAK_CLIENT_ID: payments
+  # One attempt of a call to the provider and to trading.
+  PROVIDER_TIMEOUT_MS: "3000"
+  TRADING_TIMEOUT_MS: "3000"
+  # For the provider and trading each: calls at the same time, attempts and the pauses between them, the time after which
+  # no attempt starts any more, and how long an open circuit refuses calls. Keep the budget plus one timeout under the
+  # 30 s after which the gateway gives up and the debit job takes over a withdrawal.
+  OUTGOING_CONCURRENCY: "10"
+  OUTGOING_ATTEMPTS: "3"
+  OUTGOING_RETRY_INITIAL_MS: "250"
+  OUTGOING_RETRY_MAX_MS: "2000"
+  OUTGOING_BUDGET_MS: "6000"
+  OUTGOING_CIRCUIT_OPEN_MS: "10000"
   # Where the payment page sends the buyer back: the web app's pages, as the browser reaches them. These defaults fit
   # the web app's dev server; prod takes them from the public host.
   DEPOSIT_SUCCESS_URL: http://localhost:5173/deposits/success

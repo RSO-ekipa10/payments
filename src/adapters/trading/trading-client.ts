@@ -1,6 +1,5 @@
-import { BrokenCircuitError } from "cockatiel";
 import type { DebitOutcome, DebitRequest, Trading } from "../../usecases/ports.js";
-import { StaleToken, UnexpectedStatus, describeFailure, isObject, parseJson, resiliencePolicy, unexpectedStatus } from "../http/resilience.js";
+import { StaleToken, UnexpectedStatus, describeFailure, isObject, parseJson, refusedAtOnce, resiliencePolicy, unexpectedStatus } from "../http/resilience.js";
 import type { ResilienceSettings } from "../http/resilience.js";
 import type { TokenSource } from "../keycloak/client-credentials-token.js";
 
@@ -12,8 +11,8 @@ export interface TradingClientSettings extends ResilienceSettings {
 
 /**
  * Trading's REST debit, POST /v1/internal/debits, with the service token of the client "payments" and the withdrawal id
- * as Idempotency-Key. Retries with backoff happen inside one call; whatever is left becomes an outcome, never an
- * exception, and only "debited" and "insufficient" are final.
+ * as Idempotency-Key, the same on every attempt. Retries with backoff happen inside one call; whatever is left becomes an
+ * outcome, never an exception, and only "debited" and "insufficient" are final.
  */
 export class TradingClient implements Trading {
   private readonly url: string;
@@ -29,7 +28,7 @@ export class TradingClient implements Trading {
   async debit(request: DebitRequest): Promise<DebitOutcome> {
     const { withdrawalId, tenantId, userId, amount, correlationId } = request;
     const body = JSON.stringify({ withdrawalId, tenantId, userId, amount });
-    // An open circuit is "nothing was sent" only while no attempt has left yet.
+    // A circuit that opens between two attempts refuses the next one, but the first may have reached trading.
     let attempted = false;
     let tokenRenewed = false;
     try {
@@ -60,7 +59,7 @@ export class TradingClient implements Trading {
         return { kind: "unknown", reason: "trading's answer is no debit result" };
       });
     } catch (error) {
-      if (error instanceof BrokenCircuitError && !attempted) return { kind: "circuit_open" };
+      if (refusedAtOnce(error) && !attempted) return { kind: "not_sent", reason: describeFailure(error) };
       const status = error instanceof UnexpectedStatus ? `trading answered ${error.status}${error.code === null ? "" : ` ${error.code}`}: ` : "";
       return { kind: "unknown", reason: `${status}${describeFailure(error)}`.slice(0, 300) };
     }

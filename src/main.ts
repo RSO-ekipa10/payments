@@ -93,7 +93,8 @@ async function main(): Promise<void> {
 
   let provider: PaymentProvider;
   if (config.provider !== null) {
-    provider = new PaymentProviderClient({ baseUrl: config.provider.baseUrl, apiKey: config.provider.apiKey });
+    const { baseUrl, apiKey } = config.provider;
+    provider = new PaymentProviderClient({ ...config.outgoing, timeoutMs: config.timeouts.providerMs, baseUrl, apiKey });
   } else {
     logger.warn({}, "PROVIDER_BASE_URL is not set: an in-memory payment provider stands in (APP_ENV=local)");
     provider = new FakePaymentProvider();
@@ -102,7 +103,8 @@ async function main(): Promise<void> {
   let trading: Trading;
   if (config.trading !== null) {
     const { baseUrl, tokenUrl, clientId, clientSecret } = config.trading;
-    trading = new TradingClient({ baseUrl, tokens: new ClientCredentialsToken({ tokenUrl, clientId, clientSecret }) });
+    const tokens = new ClientCredentialsToken({ tokenUrl, clientId, clientSecret });
+    trading = new TradingClient({ ...config.outgoing, timeoutMs: config.timeouts.tradingMs, baseUrl, tokens });
   } else {
     logger.warn({}, "TRADING_BASE_URL is not set: an in-memory trading stands in (APP_ENV=local)");
     trading = new FakeTrading();

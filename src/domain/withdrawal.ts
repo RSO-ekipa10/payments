@@ -13,7 +13,7 @@ import { LAST_ERROR_MAX_LENGTH, toStorableText } from "./text.js";
 export const WITHDRAWAL_STATUSES = ["requested", "debited", "paid_out", "rejected", "failed", "refunded"] as const;
 export type WithdrawalStatus = (typeof WITHDRAWAL_STATUSES)[number];
 
-/** insufficient_credits: trading answered 409. trading_unavailable: the circuit to trading was open, nothing was sent. */
+/** insufficient_credits: trading answered 409. trading_unavailable: nothing could be sent to trading. */
 export const WITHDRAWAL_REJECT_REASONS = ["insufficient_credits", "trading_unavailable"] as const;
 export type WithdrawalRejectReason = (typeof WITHDRAWAL_REJECT_REASONS)[number];
 

@@ -239,19 +239,22 @@ describe("retryDebits", () => {
     expect(saga.withdrawals()[0]).toMatchObject({ status: "rejected", reason: "insufficient_credits" });
   });
 
-  it("never rejects for an open circuit, and waits longer each time trading stays out of reach", async () => {
+  it("never rejects a debit that could not be sent, and waits longer each time trading stays out of reach", async () => {
     const saga = await setupSaga();
-    saga.trading.answerNext({ kind: "unknown", reason: "timeout" }, { kind: "circuit_open" }, { kind: "unknown", reason: "503" });
+    saga.trading.answerNext({ kind: "unknown", reason: "timeout" }, { kind: "not_sent", reason: "circuit open" }, { kind: "unknown", reason: "503" });
     await debitedWithdrawal(saga);
     const waits: number[] = [];
+    const errors: unknown[] = [];
     for (let pass = 0; pass < 2; pass += 1) {
       saga.clock.advanceMs(saga.withdrawals()[0]!.nextDebitAt!.getTime() - saga.clock.now().getTime());
       await retryDebits(saga.deps, BATCH);
       waits.push(saga.withdrawals()[0]!.nextDebitAt!.getTime() - saga.clock.now().getTime());
+      errors.push(saga.withdrawals()[0]!.lastError);
     }
 
     expect(waits).toEqual([4000, 8000]);
-    expect(saga.withdrawals()[0]).toMatchObject({ status: "requested", debitAttempts: 3, lastError: "503" });
+    expect(errors).toEqual(["nothing was sent: circuit open", "503"]);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "requested", debitAttempts: 3 });
   });
 
   it("leaves a fresh withdrawal to its request for the grace time, and takes a due one once with two replicas", async () => {

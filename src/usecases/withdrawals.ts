@@ -34,8 +34,8 @@ async function earlierWithdrawal(repos: TenantRepositories, caller: TenantCaller
 
 /**
  * What trading's answer makes of a requested withdrawal. Without a final answer it stays requested and the job repeats
- * the debit. An open circuit (nothing sent) depends on who asked: the request still owes its caller an answer and
- * rejects the withdrawal, to be asked again; the job promised nobody anything and only tries later.
+ * the debit. When nothing was sent it depends on who asked: the request still owes its caller an answer and rejects the
+ * withdrawal, for the caller to make another; the job promised nobody anything and only tries later.
  */
 function afterDebit(withdrawal: Withdrawal, outcome: DebitOutcome, from: "request" | "job", now: Date): Withdrawal {
   const later = (error: string): Withdrawal =>
@@ -45,8 +45,8 @@ function afterDebit(withdrawal: Withdrawal, outcome: DebitOutcome, from: "reques
       return markDebited(withdrawal, now);
     case "insufficient":
       return rejectWithdrawal(withdrawal, "insufficient_credits", now);
-    case "circuit_open":
-      return from === "request" ? rejectWithdrawal(withdrawal, "trading_unavailable", now) : later("the circuit to trading is open");
+    case "not_sent":
+      return from === "request" ? rejectWithdrawal(withdrawal, "trading_unavailable", now) : later(`nothing was sent: ${outcome.reason}`);
     case "unknown":
       return later(outcome.reason);
   }
@@ -61,6 +61,10 @@ export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, wi
     const current = await repos.withdrawals.get(withdrawal.id, { forUpdate: true });
     if (current === null) throw new Error(`The withdrawal ${withdrawal.id} is gone`);
     if (current.status !== "requested") return current;
+    // The job claimed it while the request was still at it. Its debit may be on the way, so a request that sent nothing
+    // must not reject the withdrawal any more: the credits could be gone for good.
+    const claimedByJob = current.nextDebitAt?.getTime() !== withdrawal.nextDebitAt?.getTime();
+    if (from === "request" && outcome.kind === "not_sent" && claimedByJob) return current;
     const next = guardDomain(() => afterDebit(current, outcome, from, deps.clock.now()));
     await repos.withdrawals.save(next);
     return next;
@@ -70,8 +74,8 @@ export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, wi
 /**
  * Requests a withdrawal, up to trading's debit: it is committed as requested before trading hears of it, then trading
  * debits the credits (idempotent by the withdrawal id), and its answer is stored in a second transaction.
- * Debited, or no final answer: the caller follows the status link. Too few credits, or trading's circuit was open: the
- * stored withdrawal is rejected, and InsufficientCredits or TradingUnavailable names it.
+ * Debited, or no final answer: the caller follows the status link. Too few credits, or nothing could be sent to trading:
+ * the stored withdrawal is rejected, and InsufficientCredits or TradingUnavailable names it.
  */
 export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller, input: { idempotencyKey: unknown; amount: unknown }): Promise<WithdrawalResult> {
   checkIdempotencyKey(input.idempotencyKey);

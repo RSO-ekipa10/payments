@@ -226,11 +226,11 @@ export interface DebitRequest {
 /**
  * - debited: the credits are taken, by this call or an earlier one with the same withdrawal id.
  * - insufficient: too few credits; final.
- * - circuit_open: nothing was sent, since the circuit to trading was open already.
+ * - not_sent: refused before anything was sent, since the circuit to trading was open or too many calls were under way.
  * - unknown: the call may have reached trading, but no final answer came back (timeout, 5xx, a refused token, an
  *   answer the contract does not know); the debit is repeated with the same withdrawal id later.
  */
-export type DebitOutcome = { kind: "debited" } | { kind: "insufficient" } | { kind: "circuit_open" } | { kind: "unknown"; reason: string };
+export type DebitOutcome = { kind: "debited" } | { kind: "insufficient" } | { kind: "not_sent"; reason: string } | { kind: "unknown"; reason: string };
 
 /** Never throws: every failure is one of the outcomes. */
 export interface Trading {

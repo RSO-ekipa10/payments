@@ -1,4 +1,4 @@
-import { UnexpectedStatus, isObject, parseJson } from "../http/resilience.js";
+import { UnexpectedStatus, isObject, parseJson, retryAfterMs } from "../http/resilience.js";
 
 /** A service token for payments' own calls; the trading client takes any source that has these two. */
 export interface TokenSource {
@@ -61,7 +61,7 @@ export class ClientCredentialsToken implements TokenSource {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new UnexpectedStatus(response.status, null, "from the token endpoint");
+      throw new UnexpectedStatus(response.status, null, "from the token endpoint", retryAfterMs(response.headers));
     }
     const body = parseJson(await response.text());
     if (!isObject(body) || typeof body["access_token"] !== "string" || body["access_token"] === "") {

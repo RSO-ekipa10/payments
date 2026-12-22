@@ -117,14 +117,42 @@ describe("TradingClient", () => {
     expect(await trading().debit(debit)).toEqual({ kind: "unknown", reason: "trading's answer is no debit result" });
   });
 
-  it("says circuit_open and sends nothing while the circuit is open", async () => {
+  it("sends the same withdrawal id and body on every attempt, so a debit whose answer got lost is not made twice", async () => {
+    // Trading makes the first debit, but the connection breaks before its answer is here.
+    let lost = false;
+    const http: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (lost) return response;
+      lost = true;
+      throw new TypeError("terminated");
+    };
+    expect(await trading({ fetch: http }).debit(debit)).toEqual({ kind: "debited" });
+
+    expect(debitCalls()).toHaveLength(2);
+    expect(new Set(debitCalls().map((call) => call.headers["idempotency-key"]))).toEqual(new Set([WITHDRAWAL_ID]));
+    expect(new Set(debitCalls().map((call) => call.body))).toHaveLength(1);
+    expect(credits).toBe(700);
+  });
+
+  it("refuses a debit over the limit of calls at the same time, sending nothing", async () => {
+    debitReplies = [null];
+    const narrow = trading({ maxConcurrent: 1, timeoutMs: 100, attempts: 1 });
+    const slow = narrow.debit(debit);
+
+    expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
+    expect((await slow).kind).toBe("unknown");
+    expect(debitCalls().map((call) => call.headers["idempotency-key"])).toEqual([WITHDRAWAL_ID]);
+    expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "debited" });
+  });
+
+  it("says not_sent and sends nothing while the circuit is open", async () => {
     debitReplies = [500, 500].map((status) => ({ status, json: {} }));
     const fragile = trading({ attempts: 1, breakerAfter: 2, breakerOpenMs: 60_000 });
     await fragile.debit(debit);
     await fragile.debit(debit);
     const sent = server.received.length;
 
-    expect(await fragile.debit(debit)).toEqual({ kind: "circuit_open" });
+    expect(await fragile.debit(debit)).toEqual({ kind: "not_sent", reason: "circuit open" });
     expect(server.received).toHaveLength(sent);
   });
 

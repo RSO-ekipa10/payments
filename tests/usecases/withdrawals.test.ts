@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markDebited } from "../../src/domain/withdrawal.js";
+import { deferDebit, markDebited } from "../../src/domain/withdrawal.js";
 import type { DebitOutcome, DebitRequest } from "../../src/usecases/ports.js";
 import { Conflict, InsufficientCredits, NotFound, TenantNotReady, TradingUnavailable, ValidationFailed } from "../../src/usecases/errors.js";
 import { retryDebits } from "../../src/usecases/jobs.js";
@@ -66,9 +66,9 @@ describe("requestWithdrawal", () => {
     expect(failure).toMatchObject({ withdrawalId: stored?.id, code: "insufficient_credits" });
   });
 
-  it("rejects it with 503 and Retry-After when trading's circuit was open and nothing was sent", async () => {
+  it("rejects it with 503 and Retry-After when nothing could be sent to trading", async () => {
     const saga = await setupSaga();
-    saga.trading.answerNext({ kind: "circuit_open" });
+    saga.trading.answerNext({ kind: "not_sent", reason: "circuit open" });
 
     const failure = await requestWithdrawal(saga.deps, tenantCaller(), request()).catch((error: unknown) => error);
 
@@ -117,11 +117,28 @@ describe("requestWithdrawal", () => {
         if (current) await repos.withdrawals.save(markDebited(current, saga.clock.now()));
       });
     });
-    saga.trading.answerNext({ kind: "circuit_open" });
+    saga.trading.answerNext({ kind: "not_sent", reason: "circuit open" });
 
     const { withdrawal } = await requestWithdrawal(saga.deps, tenantCaller(), request());
 
     expect(withdrawal.status).toBe("debited");
+  });
+
+  it("does not reject a withdrawal the job has claimed meanwhile: that debit may be on its way", async () => {
+    const saga = await setupSaga();
+    whileDebiting(saga, async (debit) => {
+      saga.clock.advanceMs(DEBIT_GRACE_MS);
+      await saga.store.tenantTransaction(TENANT_A, async (repos) => {
+        const [due] = await repos.withdrawals.claimDebitDue(saga.clock.now(), 1);
+        expect(due?.id).toBe(debit.withdrawalId);
+        if (due) await repos.withdrawals.save(deferDebit(due, new Date(saga.clock.now().getTime() + 60_000), saga.clock.now()));
+      });
+    });
+    saga.trading.answerNext({ kind: "not_sent", reason: "circuit open" });
+
+    const { withdrawal } = await requestWithdrawal(saga.deps, tenantCaller(), request());
+
+    expect(withdrawal).toMatchObject({ status: "requested", nextDebitAt: new Date(saga.clock.now().getTime() + 60_000) });
   });
 
   it("answers a repeat with the withdrawal as it is now, still in the first request's correlation, without a second debit", async () => {
