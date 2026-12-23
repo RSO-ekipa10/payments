@@ -227,7 +227,7 @@ change without a restart. Their order is defaults, then the file, then the envir
 
 `AUTH_ISSUER`, `DEPOSIT_SUCCESS_URL` and `DEPOSIT_CANCEL_URL` in `helm/values-prod.yaml` are empty on purpose: their
 values (`https://<public host>/realms/chance`, `https://<public host>/deposits/success` and `.../deposits/cancelled`)
-come from the pipeline's public host. A deploy without them stops at start with "... is required" instead of
+come from the pipeline's public host. A version without them stops at start with "... is required" instead of
 answering every token with 401 or sending buyers back to localhost.
 
 ## Metrics
@@ -308,5 +308,6 @@ again at the end.
 
 Pull requests run lint, type check, tests with coverage and the chart checks; a push to `main` also builds the image
 once and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
-[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
-test and automatic rollback, is switched off for now (`deploy: false`).
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). A push to `main` also releases the version: the pipeline writes the commit and the image digest into the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings them into the namespace `prod`, runs
+the smoke test and has a failed version taken back.
