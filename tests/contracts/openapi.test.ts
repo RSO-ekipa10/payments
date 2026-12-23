@@ -1,8 +1,9 @@
+import { STATUS_CODES } from "node:http";
 import { describe, expect, it } from "vitest";
 import { AMOUNT_MAX, AMOUNT_MIN } from "../../src/domain/amount.js";
 import { DEPOSIT_FAILURE_REASONS, DEPOSIT_STATUSES } from "../../src/domain/deposit.js";
 import { WITHDRAWAL_FAILURE_REASONS, WITHDRAWAL_REJECT_REASONS, WITHDRAWAL_STATUSES } from "../../src/domain/withdrawal.js";
-import { openapi } from "../support/contracts.js";
+import { describedBodies, openapi, schemaErrors } from "../support/contracts.js";
 import { createHarness } from "../support/harness.js";
 
 interface Operation {
@@ -46,6 +47,24 @@ describe("contracts/openapi.yaml", () => {
       for (const [status, declared] of Object.entries(operation.responses).filter(([code]) => Number(code) >= 400)) {
         const response = declared.$ref ? openapi["components"].responses[declared.$ref.split("/").at(-1) ?? ""] : declared;
         expect(Object.keys(response.content ?? {}), `${route} ${status}`).toEqual(["application/problem+json"]);
+      }
+    }
+  });
+
+  it("shows an example of every body, each one valid", () => {
+    for (const { where, schema: described, examples } of describedBodies()) {
+      expect(examples, where).not.toHaveLength(0);
+      for (const example of examples) expect(schemaErrors(described, example), where).toEqual([]);
+    }
+  });
+
+  it("shows problems the way the service writes them: type and title follow from code and status", () => {
+    for (const { where, status, examples } of describedBodies()) {
+      if (status === null || status < 400) continue;
+      for (const example of examples as { code: string; detail: string }[]) {
+        const type = `urn:chance:problem:${example.code.replaceAll("_", "-")}`;
+        expect(example, where).toMatchObject({ type, title: STATUS_CODES[status], status, instance: expect.stringMatching(/^\//) });
+        expect(example.detail, where).toMatch(/\S/);
       }
     }
   });
