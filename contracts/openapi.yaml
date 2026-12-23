@@ -18,7 +18,8 @@ info:
     - The return addresses of the checkout page (`successUrl`, `cancelUrl`) are fixed by the service's configuration.
       A request cannot set them: a body with any field besides `amount` is a `400`.
     - Errors are RFC 9457 `application/problem+json`: `code` names the problem, and `type` is
-      `urn:chance:problem:` and the code with hyphens. Every `503` carries `Retry-After`.
+      `urn:chance:problem:` and the code with hyphens. Every `503` under `/v1` carries
+      `Retry-After`. A failure nobody expected is a `500` `internal_error`.
     - A request the HTTP layer refuses keeps its status and gets a code of its own: `413` `payload_too_large` (a body
       over 16 KiB), `415` `unsupported_media_type` (a body of a media type the service does not read, a form for
       example), `414` `uri_too_long` (a path parameter over 100 characters), `405` `method_not_allowed` (not reached:
@@ -275,6 +276,11 @@ paths:
                 completedAt: null
         '200':
           description: The Idempotency-Key and body of an earlier call that has since reached `paid_out`, `failed` or `refunded`; the withdrawal as it is now
+          headers:
+            Location:
+              description: Its status link, `/v1/withdrawals/{id}`
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -654,12 +660,17 @@ components:
         signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine, a wrong one
         is a `401`), `database_unavailable` (the service's database is out of reach or too busy; a deposit or withdrawal may
         have been stored all the same, so repeat a `POST` with the same `Idempotency-Key`), `overloaded` (too many
-        requests in progress; this one was refused before anything happened).
+        requests in progress; this one was refused before anything happened), `deposit_busy` and `withdrawal_busy`
+        (another request with the same `Idempotency-Key` is still running).
       headers:
         Retry-After:
           description: Seconds to wait before the request is repeated
           schema:
             type: integer
+        Location:
+          description: The status link of the rejected withdrawal (`trading_unavailable` only)
+          schema:
+            type: string
       content:
         application/problem+json:
           schema:
@@ -714,6 +725,22 @@ components:
                 detail: The service has too many requests in progress; try again shortly
                 instance: /v1/deposits
                 code: overloaded
+            deposit_busy:
+              value:
+                type: urn:chance:problem:deposit-busy
+                title: Service Unavailable
+                status: 503
+                detail: Another request with this Idempotency-Key is still running, try again
+                instance: /v1/deposits
+                code: deposit_busy
+            withdrawal_busy:
+              value:
+                type: urn:chance:problem:withdrawal-busy
+                title: Service Unavailable
+                status: 503
+                detail: Another request with this Idempotency-Key is still running, try again
+                instance: /v1/withdrawals
+                code: withdrawal_busy
 
   schemas:
     Problem:
