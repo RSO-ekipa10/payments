@@ -7,6 +7,23 @@ These files come first and the code follows them; the tests fail where the two p
 | `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409`, `413`, `414`, `415` and `503` (with `Retry-After`) cases |
 | `asyncapi.yaml` | AsyncAPI 3.0: the four events payments publishes (DepositSucceeded, DepositFailed, WithdrawalSucceeded, WithdrawalFailed) and the two it consumes (TenantCreated, WithdrawalRefunded) |
 | `trading-debit.openapi.yaml` | **Proposal.** The debit that payments asks of trading in the withdrawal saga |
+| `external/trading-debit.proto` | Trading's own contract of the same debit over gRPC, a copy (below) |
+
+## Copies of other services' contracts
+
+The files in `external/` belong to another service. They are byte copies from the `main` branch of its repository and
+are never edited here.
+
+| Copy | Origin | SHA-256 |
+|---|---|---|
+| `external/trading-debit.proto` | `trading`, `contracts/trading-debit.proto` | `d68e53f40184b1edf6eb2fb1c062c1e84987392bd3f1ff986ac437cb95de3cbd` |
+
+To take a newer version, download the file again and replace its checksum; a test fails when the two do not belong
+together:
+
+```bash
+gh api -H "Accept: application/vnd.github.raw" repos/RSO-ekipa10/trading/contents/contracts/trading-debit.proto
+```
 
 ## Money
 
@@ -42,8 +59,8 @@ currency field, no conversion: the provider is always called in `EUR`, and its c
 
 ## Proposals for the owner of trading
 
-Two things payments needs from trading are **proposals**: payments is built and tested against them, but trading has
-not agreed to them yet. They change together or not at all.
+Two things payments needs from trading were written down here first, as **proposals**. Trading has built both and
+tests itself against copies of the two files, so they change on both sides together or not at all.
 
 ### Proposal 1: the debit call (`trading-debit.openapi.yaml`)
 

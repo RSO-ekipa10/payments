@@ -144,9 +144,9 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 | consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
 | consumes | `WithdrawalRefunded`: the failed withdrawal becomes `refunded` | `TRADING`, subject `chance.trading.WithdrawalRefunded.<tenantId>` |
 
-The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) are
-proposals to trading's owner; until trading has them, payments is tested against a fake trading that does exactly
-what they say.
+The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) began as
+proposals to trading's owner, who has built both. The tests here run against a fake trading that does exactly what they
+say.
 
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
