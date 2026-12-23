@@ -18,6 +18,8 @@
   },
   "dependencies": {
     "@fastify/under-pressure": "^9.2.2",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
     "cockatiel": "^4.0.0",

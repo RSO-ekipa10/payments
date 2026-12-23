@@ -4,7 +4,9 @@ import tseslint from "typescript-eslint";
 
 // Clean Architecture: dependencies point inward. The lint fails when the domain imports an outer layer or a
 // framework, when a use case imports an adapter or the web layer, or when an adapter imports the web layer.
-const frameworks = ["fastify", "pg", "pg/*", "jose", "cockatiel", "uuid", "pino", "@nats-io/*"];
+const frameworks = ["fastify", "pg", "jose", "cockatiel", "uuid", "pino"];
+// `paths` takes whole names only, so these go into `patterns`.
+const frameworkFamilies = ["@grpc/*", "@nats-io/*", "pg/*"];
 const outer = (layers) => layers.flatMap((layer) => [`**/${layer}/**`, `../${layer}`, `../../${layer}`]);
 
 export default defineConfig(
@@ -31,7 +33,7 @@ export default defineConfig(
           paths: frameworks.map((name) => ({ name, message: "The domain stays pure: no framework, no driver." })),
           patterns: [
             { group: [...outer(["usecases", "adapters", "web"]), "**/config.js", "**/main.js"], message: "The domain imports no outer layer." },
-            { group: ["@nats-io/*", "pg/*"], message: "The domain stays pure: no framework, no driver." },
+            { group: frameworkFamilies, message: "The domain stays pure: no framework, no driver." },
           ],
         },
       ],
@@ -44,7 +46,10 @@ export default defineConfig(
         "error",
         {
           paths: frameworks.filter((name) => name !== "uuid").map((name) => ({ name, message: "Use cases depend on ports, not on frameworks." })),
-          patterns: [{ group: [...outer(["adapters", "web"]), "**/config.js", "**/main.js"], message: "Use cases import the domain and their ports only." }],
+          patterns: [
+            { group: [...outer(["adapters", "web"]), "**/config.js", "**/main.js"], message: "Use cases import the domain and their ports only." },
+            { group: frameworkFamilies, message: "Use cases depend on ports, not on frameworks." },
+          ],
         },
       ],
     },

@@ -103,7 +103,7 @@ export const isOutage = (error: unknown): boolean => mayPassSoon(error) || refus
 const countsAgainstCircuit = (error: unknown): boolean => mayPassSoon(error) && !(error instanceof StaleToken);
 
 /** The wait a Retry-After header asks for, in seconds or until a date; null without one or for anything else. */
-export function retryAfterMs(headers: Headers, now = Date.now()): number | null {
+export function retryAfterMs(headers: Pick<Headers, "get">, now = Date.now()): number | null {
   const value = headers.get("retry-after")?.trim() ?? "";
   if (/^\d+$/.test(value)) return Number(value) * 1000;
   // Only the HTTP form of a date: Date.parse also takes "-1" and "1.5".
