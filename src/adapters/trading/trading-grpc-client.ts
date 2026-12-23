@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { Client, Metadata, credentials, status } from "@grpc/grpc-js";
+import { Client, Metadata, connectivityState, credentials, status } from "@grpc/grpc-js";
 import type { ChannelOptions, MethodDefinition, ServiceError } from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { AMOUNT_MAX, AMOUNT_MIN, isValidAmount } from "../../domain/amount.js";
@@ -18,6 +18,15 @@ const CHANNEL_OPTIONS: ChannelOptions = {
   // One connection to each address of the name, used in turn. The library would also ask the DNS for such settings.
   "grpc.service_config": JSON.stringify({ loadBalancingConfig: [{ round_robin: {} }] }),
   "grpc.service_config_disable_resolution": 1,
+  // Until the next connection to an address and the next look at the name. By itself the library lets these grow to 120 s
+  // and 30 s, and for that long an address that works again, or a new one, would get no debits.
+  "grpc.initial_reconnect_backoff_ms": 250,
+  "grpc.max_reconnect_backoff_ms": 2000,
+  "grpc.dns_min_time_between_resolutions_ms": 2000,
+  // A machine that is gone closes no connection; only a ping without an answer tells. None is sent while no call is under
+  // way. The answer has less time than an attempt (3 s), so the next attempt finds a new connection.
+  "grpc.keepalive_time_ms": 10_000,
+  "grpc.keepalive_timeout_ms": 2000,
 };
 
 /** `DebitRequest` of the proto. */
@@ -89,12 +98,12 @@ export class TradingGrpcClient implements Trading {
   private readonly method = loadDebitCredits();
   private readonly policy: DebitPolicy;
   private readonly timeoutMs: number;
-  private readonly client: Client;
+  private client: Client;
 
-  constructor(settings: TradingGrpcClientSettings) {
+  constructor(private readonly settings: TradingGrpcClientSettings) {
     this.policy = new DebitPolicy(settings, refusesToken);
     this.timeoutMs = settings.timeoutMs ?? 3000;
-    this.client = new Client(settings.address, credentials.createInsecure(), CHANNEL_OPTIONS);
+    this.client = this.connect();
   }
 
   async debit(request: DebitRequest): Promise<DebitOutcome> {
@@ -117,16 +126,36 @@ export class TradingGrpcClient implements Trading {
     this.client.close();
   }
 
+  private connect(): Client {
+    return new Client(this.settings.address, credentials.createInsecure(), CHANNEL_OPTIONS);
+  }
+
   private send(message: DebitRequestMessage, metadata: Metadata): Promise<DebitReplyMessage | undefined> {
     const { path, requestSerialize, responseDeserialize } = this.method;
     // The deadline ends the call at both ends, so the timeout of the attempt has nothing left to cancel.
     const options = { deadline: Date.now() + this.timeoutMs };
+    const { client } = this;
     return new Promise((resolve, reject) => {
-      this.client.makeUnaryRequest(path, requestSerialize, responseDeserialize, message, metadata, options, (error, reply) => {
-        if (error === null) resolve(reply);
-        else reject(new UnexpectedGrpcStatus(error));
+      client.makeUnaryRequest(path, requestSerialize, responseDeserialize, message, metadata, options, (error, reply) => {
+        if (error === null) return resolve(reply);
+        this.replaceUnconnected(client);
+        reject(new UnexpectedGrpcStatus(error));
       });
     });
+  }
+
+  /**
+   * After a call that failed without a connection the next one gets a new channel, which looks the name up and connects at
+   * once. The old one would first sit out a pause, or two minutes at the address of a machine that is gone, or let the
+   * next call fail before it looked up again a name that had led nowhere. If that call is the trial of an open circuit,
+   * debits are refused for another 10 s, with trading back at work.
+   */
+  private replaceUnconnected(client: Client): void {
+    const state = client.getChannel().getConnectivityState(false);
+    if (client !== this.client || state === connectivityState.READY || state === connectivityState.SHUTDOWN) return;
+    this.client = this.connect();
+    // Closed before the new one connects: the two would share the old connection attempt and its pause.
+    client.close();
   }
 }
 
