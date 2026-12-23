@@ -20,8 +20,7 @@ service:
 metrics:
   port: 9464
 
-# Extra Pod annotations. The pipeline adds checksum/app-env, so the Pods restart when the Secret payments-env changes.
-# The prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
+# Extra Pod annotations. The prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
 podAnnotations: {}
 
 # Secret settings come from this Secret as environment variables: DATABASE_URL, PROVIDER_API_KEY and WEBHOOK_SECRET
