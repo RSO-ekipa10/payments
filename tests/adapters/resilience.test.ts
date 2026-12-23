@@ -1,6 +1,6 @@
 import { BrokenCircuitError, BulkheadRejectedError, TaskCancelledError } from "cockatiel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StaleToken, UnexpectedStatus, resiliencePolicy, retryAfterMs, unexpectedStatus } from "../../src/adapters/http/resilience.js";
+import { FailedCall, StaleToken, UnexpectedStatus,resiliencePolicy, retryAfterMs, unexpectedStatus } from "../../src/adapters/http/resilience.js";
 import type { ResilienceSettings } from "../../src/adapters/http/resilience.js";
 
 const SECOND = 1000;
@@ -66,6 +66,7 @@ describe("the policy of outgoing calls, with its defaults", () => {
       ["429", status(429)],
       ["500", status(500)],
       ["a refused cached token", new StaleToken()],
+      ["a temporary failure of another protocol", new FailedCall("UNAVAILABLE", true)],
     ])("tries again after %s and gives the answer that comes", async (_case, error) => {
       const { call, starts } = remote();
       await expect(ended(call(error, "ok"))).resolves.toBe("ok");
@@ -180,6 +181,7 @@ describe("the policy of outgoing calls, with its defaults", () => {
     it("does not count a refusal of the request or of a cached token", async () => {
       const { call } = remote(ONCE);
       for (const error of [400, 401, 403, 404, 409, 422].map((code) => status(code))) await call(error);
+      for (let n = 0; n < 6; n += 1) await call(new FailedCall("INVALID_ARGUMENT", false));
       for (let n = 0; n < 6; n += 1) await call(new StaleToken());
       await expect(call("ok")).resolves.toBe("ok");
     });

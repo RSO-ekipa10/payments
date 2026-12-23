@@ -21,7 +21,7 @@ import type { IBackoff } from "cockatiel";
  * dependency cannot tie up every request. Every value has a default.
  */
 export interface ResilienceSettings {
-  /** One HTTP attempt. Default 3000. */
+  /** One attempt. Default 3000. */
   timeoutMs?: number;
   /** Attempts per call, the first one included. Default 3. */
   attempts?: number;
@@ -39,24 +39,37 @@ export interface ResilienceSettings {
   fetch?: typeof fetch;
 }
 
-/** An answer with a status the call does not take. `code` is the `code` of an RFC 9457 body, when it had one. */
-export class UnexpectedStatus extends Error {
+/** A failure of the other side, whatever the protocol, with what the policy has to know about it. */
+export class FailedCall extends Error {
+  constructor(
+    message: string,
+    /** The same call may well pass a moment later: the other side is busy or down, it did not refuse. */
+    readonly temporary: boolean,
+    /** The wait the answer asks for before the next call; null when it asks for none. */
+    readonly retryAfterMs: number | null = null,
+  ) {
+    super(message);
+    this.name = "FailedCall";
+  }
+}
+
+/** An answer with an HTTP status the call does not take. `code` is the `code` of an RFC 9457 body, when it had one. */
+export class UnexpectedStatus extends FailedCall {
   constructor(
     readonly status: number,
     readonly code: string | null = null,
     detail?: string,
-    /** The wait the answer's Retry-After asks for; null without one. */
-    readonly retryAfterMs: number | null = null,
+    retryAfterMs: number | null = null,
   ) {
-    super(detail === undefined ? `HTTP ${status}` : `HTTP ${status}: ${detail}`);
+    super(detail === undefined ? `HTTP ${status}` : `HTTP ${status}: ${detail}`, status === 429 || status >= 500, retryAfterMs);
     this.name = "UnexpectedStatus";
   }
 }
 
-/** A 401 to a cached token (revoked, or the identity provider restarted with new keys): worth one more try with a new one. */
-export class StaleToken extends UnexpectedStatus {
+/** A cached token was refused (revoked, or the identity provider restarted with new keys): worth one more try with a new one. */
+export class StaleToken extends FailedCall {
   constructor() {
-    super(401, "invalid_token", "the cached token was refused");
+    super("the cached token was refused", true);
     this.name = "StaleToken";
   }
 }
@@ -72,10 +85,10 @@ export function parseJson(text: string): unknown {
   }
 }
 
-/** The same call may well pass a moment later: the network failed, an attempt timed out, the other side is busy or down. */
+/** Worth another attempt: the network failed, an attempt timed out, or the other side is busy or down. */
 export function mayPassSoon(error: unknown): boolean {
-  if (error instanceof TaskCancelledError || error instanceof StaleToken) return true;
-  if (error instanceof UnexpectedStatus) return error.status === 429 || error.status >= 500;
+  if (error instanceof TaskCancelledError) return true;
+  if (error instanceof FailedCall) return error.temporary;
   // fetch: a TypeError when the network fails; AbortError or TimeoutError when its signal fires.
   return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
 }
@@ -100,7 +113,7 @@ export function retryAfterMs(headers: Headers, now = Date.now()): number | null 
 
 /** What the failed answer asked for, also when a client has wrapped its error in one of its own. */
 function askedWaitMs(error: unknown): number {
-  if (error instanceof UnexpectedStatus) return error.retryAfterMs ?? 0;
+  if (error instanceof FailedCall) return error.retryAfterMs ?? 0;
   return error instanceof Error && error.cause !== undefined ? askedWaitMs(error.cause) : 0;
 }
 
