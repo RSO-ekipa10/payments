@@ -23,15 +23,49 @@ addFormats.default(asyncapiAjv);
 
 const messages = (errors: ErrorObject[] | null | undefined): string[] => (errors ?? []).map((error) => `${error.instancePath} ${error.message ?? ""}`);
 
+/** An answer of an operation, or the one of the components it points at. */
+const answerOf = (declared: Document, document: Document): Document =>
+  declared["$ref"] ? document["components"].responses[String(declared["$ref"]).split("/").at(-1) ?? ""] : declared;
+
+/** What is wrong with a value as a schema of an OpenAPI document. */
+export function schemaErrors(schema: Document, value: unknown, document: Document = openapi): string[] {
+  const validate = openapiAjv.compile({ components: document["components"], ...schema });
+  return validate(value) ? [] : messages(validate.errors);
+}
+
 /** What is wrong with a body as the answer `status` of `method path` in an OpenAPI document; empty when nothing. */
 export function responseErrors(path: string, method: string, status: number, body: unknown, document: Document = openapi): string[] {
   const declared = document["paths"][path]?.[method.toLowerCase()]?.responses?.[String(status)];
   if (!declared) return [`${method} ${path} has no ${status} answer in the contract`];
-  const response = declared.$ref ? document["components"].responses[String(declared.$ref).split("/").at(-1) ?? ""] : declared;
-  const content = response.content?.["application/json"] ?? response.content?.["application/problem+json"];
-  if (!content) return [];
-  const validate = openapiAjv.compile({ components: document["components"], ...content.schema });
-  return validate(body) ? [] : messages(validate.errors);
+  const response = answerOf(declared, document);
+  const content = response["content"]?.["application/json"] ?? response["content"]?.["application/problem+json"];
+  return content ? schemaErrors(content.schema, body, document) : [];
+}
+
+export interface DescribedBody {
+  /** The operation with "request" or the status of the answer, e.g. "createDeposit 201". */
+  where: string;
+  /** Null for a request. */
+  status: number | null;
+  schema: Document;
+  /** The single `example`, or the values of the named `examples`. */
+  examples: unknown[];
+}
+
+/** Every JSON body contracts/openapi.yaml describes; a shared answer counts at each operation that gives it. */
+export function describedBodies(): DescribedBody[] {
+  const bodies = (where: string, status: number | null, holder: Document | undefined): DescribedBody[] =>
+    Object.entries((holder?.["content"] ?? {}) as Record<string, Document>)
+      .filter(([type]) => type.endsWith("json"))
+      .map(([, { schema, example, examples }]) => {
+        const named = Object.values((examples ?? {}) as Record<string, { value: unknown }>).map(({ value }) => value);
+        return { where, status, schema, examples: example === undefined ? named : [example, ...named] };
+      });
+  const operations = Object.values(openapi["paths"] as Record<string, Record<string, Document>>).flatMap((item) => Object.values(item));
+  return operations.flatMap(({ operationId, requestBody, responses }) => [
+    ...bodies(`${operationId} request`, null, requestBody),
+    ...Object.entries(responses as Record<string, Document>).flatMap(([status, declared]) => bodies(`${operationId} ${status}`, Number(status), answerOf(declared, openapi))),
+  ]);
 }
 
 /** What is wrong with an event as the schema `schemaName` of contracts/asyncapi.yaml (e.g. "DepositFailedEvent"). */

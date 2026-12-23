@@ -18,7 +18,8 @@ info:
     - The return addresses of the checkout page (`successUrl`, `cancelUrl`) are fixed by the service's configuration.
       A request cannot set them: a body with any field besides `amount` is a `400`.
     - Errors are RFC 9457 `application/problem+json`: `code` names the problem, and `type` is
-      `urn:chance:problem:` and the code with hyphens. Every `503` carries `Retry-After`.
+      `urn:chance:problem:` and the code with hyphens. Every `503` under `/v1` carries
+      `Retry-After`. A failure nobody expected is a `500` `internal_error`.
     - A request the HTTP layer refuses keeps its status and gets a code of its own: `413` `payload_too_large` (a body
       over 16 KiB), `415` `unsupported_media_type` (a body of a media type the service does not read, a form for
       example), `414` `uri_too_long` (a path parameter over 100 characters), `405` `method_not_allowed` (not reached:
@@ -67,6 +68,8 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateDepositRequest'
+            example:
+              amount: 2500
       responses:
         '201':
           description: Deposit started; the buyer pays at `checkoutUrl`
@@ -79,12 +82,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deposit'
+              example:
+                id: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                amount: 2500
+                status: pending
+                checkoutUrl: https://pay.example.com/checkout/cs_HnBTpVxivRCBwuwia5f1inlx
+                failureReason: null
+                expiresAt: '2027-01-14T10:45:00.000Z'
+                createdAt: '2027-01-14T10:15:00.000Z'
+                updatedAt: '2027-01-14T10:15:00.312Z'
+                completedAt: null
         '200':
           description: The Idempotency-Key and body of an earlier call; the deposit it made, as it is now
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deposit'
+              example:
+                id: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                amount: 2500
+                status: succeeded
+                checkoutUrl: https://pay.example.com/checkout/cs_HnBTpVxivRCBwuwia5f1inlx
+                failureReason: null
+                expiresAt: '2027-01-14T10:45:00.000Z'
+                createdAt: '2027-01-14T10:15:00.000Z'
+                updatedAt: '2027-01-14T10:17:42.264Z'
+                completedAt: '2027-01-14T10:17:42.264Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -116,6 +141,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deposit'
+              example:
+                id: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                amount: 2500
+                status: succeeded
+                checkoutUrl: https://pay.example.com/checkout/cs_HnBTpVxivRCBwuwia5f1inlx
+                failureReason: null
+                expiresAt: '2027-01-14T10:45:00.000Z'
+                createdAt: '2027-01-14T10:15:00.000Z'
+                updatedAt: '2027-01-14T10:17:42.264Z'
+                completedAt: '2027-01-14T10:17:42.264Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -160,6 +196,13 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ProviderEvent'
+            example:
+              id: evt_I7qBWRPG5UqQGNsuN6QFYX48
+              type: checkout.session.completed
+              created: '2027-01-14T10:17:42.180Z'
+              data:
+                object: checkout_session
+                id: cs_HnBTpVxivRCBwuwia5f1inlx
       responses:
         '200':
           description: Handled, a repeat, or about an object this service does not know; the provider stops retrying.
@@ -167,6 +210,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookAck'
+              example:
+                status: processed
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -206,6 +251,8 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateWithdrawalRequest'
+            example:
+              amount: 1500
       responses:
         '202':
           description: Accepted (`requested` or `debited`); its status link tells the rest
@@ -218,12 +265,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Withdrawal'
+              example:
+                id: 01a3185c-5000-7f4a-830a-760de6299119
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                amount: 1500
+                status: debited
+                reason: null
+                createdAt: '2027-01-15T08:00:00.000Z'
+                updatedAt: '2027-01-15T08:00:00.184Z'
+                completedAt: null
         '200':
           description: The Idempotency-Key and body of an earlier call that has since reached `paid_out`, `failed` or `refunded`; the withdrawal as it is now
+          headers:
+            Location:
+              description: Its status link, `/v1/withdrawals/{id}`
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Withdrawal'
+              example:
+                id: 01a3185c-5000-7f4a-830a-760de6299119
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                amount: 1500
+                status: paid_out
+                reason: null
+                createdAt: '2027-01-15T08:00:00.000Z'
+                updatedAt: '2027-01-15T08:00:03.108Z'
+                completedAt: '2027-01-15T08:00:03.108Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -243,6 +313,24 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RejectedWithdrawalProblem'
+              examples:
+                insufficient_credits:
+                  value:
+                    type: urn:chance:problem:insufficient-credits
+                    title: Conflict
+                    status: 409
+                    detail: The user has too few credits for this withdrawal
+                    instance: /v1/withdrawals
+                    code: insufficient_credits
+                    withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
+                idempotency_key_reused:
+                  value:
+                    type: urn:chance:problem:idempotency-key-reused
+                    title: Conflict
+                    status: 409
+                    detail: The Idempotency-Key was used before with another request body
+                    instance: /v1/withdrawals
+                    code: idempotency_key_reused
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -266,6 +354,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Withdrawal'
+              example:
+                id: 01a3185c-5000-7f4a-830a-760de6299119
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                amount: 1500
+                status: paid_out
+                reason: null
+                createdAt: '2027-01-15T08:00:00.000Z'
+                updatedAt: '2027-01-15T08:00:03.108Z'
+                completedAt: '2027-01-15T08:00:03.108Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -294,6 +391,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
   /health/ready:
     get:
       tags: [Health]
@@ -308,12 +407,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
         '503':
           description: The database does not answer, or the service shuts down
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                not_ready:
+                  value:
+                    type: urn:chance:problem:not-ready
+                    title: Service Unavailable
+                    status: 503
+                    detail: The database does not answer
+                    instance: /health/ready
+                    code: not_ready
+                shutting_down:
+                  value:
+                    type: urn:chance:problem:shutting-down
+                    title: Service Unavailable
+                    status: 503
+                    detail: The service is shutting down
+                    instance: /health/ready
+                    code: shutting_down
   /health/live:
     get:
       tags: [Health]
@@ -328,6 +446,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
 
 components:
   securitySchemes:
@@ -366,6 +486,26 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            validation_failed:
+              value:
+                type: urn:chance:problem:validation-failed
+                title: Bad Request
+                status: 400
+                detail: The request is invalid
+                instance: /v1/deposits
+                code: validation_failed
+                errors:
+                  - field: amount
+                    message: amount must be an integer from 1 to 1000000
+            bad_request:
+              value:
+                type: urn:chance:problem:bad-request
+                title: Bad Request
+                status: 400
+                detail: Body is not valid JSON but content-type is set to 'application/json'
+                instance: /v1/deposits
+                code: bad_request
     Unauthorized:
       description: The bearer token is missing or invalid; on the webhook, the signature is missing, wrong or too old
       headers:
@@ -377,42 +517,121 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            unauthorized:
+              value:
+                type: urn:chance:problem:unauthorized
+                title: Unauthorized
+                status: 401
+                detail: The token is not valid
+                instance: /v1/deposits
+                code: unauthorized
+            invalid_signature:
+              value:
+                type: urn:chance:problem:invalid-signature
+                title: Unauthorized
+                status: 401
+                detail: The webhook's signature is missing, wrong or too old
+                instance: /v1/webhooks/payment-provider
+                code: invalid_signature
     Forbidden:
       description: The token has neither `trader` nor `tenant-admin`, or no tenant
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            forbidden:
+              value:
+                type: urn:chance:problem:forbidden
+                title: Forbidden
+                status: 403
+                detail: The trader or tenant-admin role is required
+                instance: /v1/deposits
+                code: forbidden
+            no_tenant:
+              value:
+                type: urn:chance:problem:no-tenant
+                title: Forbidden
+                status: 403
+                detail: The token does not belong to a tenant
+                instance: /v1/deposits
+                code: no_tenant
     NotFound:
       description: Not found; also the answer for another user's or another tenant's resources
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            deposit_not_found:
+              value:
+                type: urn:chance:problem:deposit-not-found
+                title: Not Found
+                status: 404
+                detail: No such deposit
+                instance: /v1/deposits/01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                code: deposit_not_found
+            withdrawal_not_found:
+              value:
+                type: urn:chance:problem:withdrawal-not-found
+                title: Not Found
+                status: 404
+                detail: No such withdrawal
+                instance: /v1/withdrawals/01a3185c-5000-7f4a-830a-760de6299119
+                code: withdrawal_not_found
     PayloadTooLarge:
       description: The body is over 16 KiB (code `payload_too_large`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:payload-too-large
+            title: Payload Too Large
+            status: 413
+            detail: Request body is too large
+            instance: /v1/deposits
+            code: payload_too_large
     UnsupportedMediaType:
       description: The body's media type is not one the service reads; send `application/json` (code `unsupported_media_type`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:unsupported-media-type
+            title: Unsupported Media Type
+            status: 415
+            detail: Unsupported Media Type
+            instance: /v1/deposits
+            code: unsupported_media_type
     UriTooLong:
       description: A path parameter is over 100 characters (code `uri_too_long`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:uri-too-long
+            title: URI Too Long
+            status: 414
+            detail: A path parameter is too long
+            instance: /v1/deposits/01a313b1-8ca0-7f82-b9de-4cbbb6f56086-01a313b1-8ca0-7f82-b9de-4cbbb6f56086-01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+            code: uri_too_long
     IdempotencyKeyReused:
       description: The Idempotency-Key came with another body before (code `idempotency_key_reused`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:idempotency-key-reused
+            title: Conflict
+            status: 409
+            detail: The Idempotency-Key was used before with another request body
+            instance: /v1/deposits
+            code: idempotency_key_reused
     TooManyRequests:
       description: |
         The caller's organization already has its share of the service's requests in progress (code `tenant_busy`).
@@ -426,6 +645,13 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:tenant-busy
+            title: Too Many Requests
+            status: 429
+            detail: This organization has too many requests in progress; try again shortly
+            instance: /v1/deposits
+            code: tenant_busy
     ServiceUnavailable:
       description: |
         Try again after `Retry-After`. Codes: `tenant_not_ready` (the tenant's schema does not exist yet),
@@ -434,16 +660,87 @@ components:
         signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine, a wrong one
         is a `401`), `database_unavailable` (the service's database is out of reach or too busy; a deposit or withdrawal may
         have been stored all the same, so repeat a `POST` with the same `Idempotency-Key`), `overloaded` (too many
-        requests in progress; this one was refused before anything happened).
+        requests in progress; this one was refused before anything happened), `deposit_busy` and `withdrawal_busy`
+        (another request with the same `Idempotency-Key` is still running).
       headers:
         Retry-After:
           description: Seconds to wait before the request is repeated
           schema:
             type: integer
+        Location:
+          description: The status link of the rejected withdrawal (`trading_unavailable` only)
+          schema:
+            type: string
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            tenant_not_ready:
+              value:
+                type: urn:chance:problem:tenant-not-ready
+                title: Service Unavailable
+                status: 503
+                detail: The tenant is not ready yet, try again shortly
+                instance: /v1/deposits
+                code: tenant_not_ready
+            provider_unavailable:
+              value:
+                type: urn:chance:problem:provider-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The payment provider cannot be reached right now, try again shortly
+                instance: /v1/deposits
+                code: provider_unavailable
+            trading_unavailable:
+              value:
+                type: urn:chance:problem:trading-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: Trading cannot be reached right now and nothing was debited; try again shortly
+                instance: /v1/withdrawals
+                code: trading_unavailable
+                withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
+            identity_provider_unavailable:
+              value:
+                type: urn:chance:problem:identity-provider-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The signing keys of the identity provider cannot be fetched; try again shortly
+                instance: /v1/deposits
+                code: identity_provider_unavailable
+            database_unavailable:
+              value:
+                type: urn:chance:problem:database-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The service's database is out of reach or too busy; try again shortly
+                instance: /v1/deposits
+                code: database_unavailable
+            overloaded:
+              value:
+                type: urn:chance:problem:overloaded
+                title: Service Unavailable
+                status: 503
+                detail: The service has too many requests in progress; try again shortly
+                instance: /v1/deposits
+                code: overloaded
+            deposit_busy:
+              value:
+                type: urn:chance:problem:deposit-busy
+                title: Service Unavailable
+                status: 503
+                detail: Another request with this Idempotency-Key is still running, try again
+                instance: /v1/deposits
+                code: deposit_busy
+            withdrawal_busy:
+              value:
+                type: urn:chance:problem:withdrawal-busy
+                title: Service Unavailable
+                status: 503
+                detail: Another request with this Idempotency-Key is still running, try again
+                instance: /v1/withdrawals
+                code: withdrawal_busy
 
   schemas:
     Problem:
