@@ -1,4 +1,5 @@
 import { Writable } from "node:stream";
+import { status } from "@grpc/grpc-js";
 import type pg from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as MigrateModule from "../src/adapters/postgres/migrate.js";
@@ -6,11 +7,13 @@ import { webhookSignature } from "../src/domain/webhook-signature.js";
 import type * as LoggerModule from "../src/logger.js";
 import { FakeNats } from "./support/fake-nats.js";
 import { FakePostgres } from "./support/fake-postgres.js";
+import { GrpcTrading } from "./support/grpc-trading.js";
 import { TENANT_A } from "./support/harness.js";
 import { freePort } from "./support/ports.js";
 import { StubServer } from "./support/stub-server.js";
 import type { Received, Reply } from "./support/stub-server.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./support/tokens.js";
+import { Wire } from "./support/wire.js";
 
 // src/main.ts as it runs, with neighbours that fail. What the modules do is tested next to them; here it is that the
 // service really uses them, with the settings it was given, and that no money gets stuck between two of them. No Docker:
@@ -44,7 +47,20 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const DAY_MS = 86_400_000;
 const WEBHOOK_SECRET = "only-in-tests";
 const FAST_RETRIES = { OUTGOING_RETRY_INITIAL_MS: "1", OUTGOING_RETRY_MAX_MS: "2" };
-const NEIGHBOURS = ["DATABASE_URL", "NATS_URL", "PROVIDER_BASE_URL", "PROVIDER_API_KEY", "WEBHOOK_SECRET", "TRADING_BASE_URL", "KEYCLOAK_TOKEN_URL", "KEYCLOAK_CLIENT_SECRET", "RUNTIME_CONFIG_DIR", "FORCE_PAYOUT_FAILURE"];
+const NEIGHBOURS = [
+  "DATABASE_URL",
+  "NATS_URL",
+  "PROVIDER_BASE_URL",
+  "PROVIDER_API_KEY",
+  "WEBHOOK_SECRET",
+  "TRADING_DEBIT_TRANSPORT",
+  "TRADING_GRPC_URL",
+  "TRADING_BASE_URL",
+  "KEYCLOAK_TOKEN_URL",
+  "KEYCLOAK_CLIENT_SECRET",
+  "RUNTIME_CONFIG_DIR",
+  "FORCE_PAYOUT_FAILURE",
+];
 
 /** The body of an answer, a problem too: its `status` says enough. */
 type Answer = Record<string, unknown> & { id: string };
@@ -96,9 +112,48 @@ async function paymentProvider() {
   return Object.assign(provider, { settle, settings: { PROVIDER_BASE_URL: provider.url, PROVIDER_API_KEY: "only-in-tests", WEBHOOK_SECRET } });
 }
 
-const trading = () => neighbour(() => ({ status: 200, json: { status: "debited" } }));
-const tokenEndpoint = () => neighbour(() => ({ status: 200, json: { access_token: "service-token", expires_in: 300 } }));
-const tradingSettings = (debits: { url: string }, tokens: { url: string }) => ({ TRADING_BASE_URL: debits.url, KEYCLOAK_TOKEN_URL: `${tokens.url}/token`, KEYCLOAK_CLIENT_SECRET: "only-in-tests" });
+interface TradingNeighbour {
+  /** The withdrawal of every debit it was asked for. */
+  asked: () => string[];
+  silence: (on: boolean) => void;
+  /** Every caller so far hung up before the 3 s an attempt has by default. */
+  leftEarly: () => boolean;
+  settings: Record<string, string>;
+}
+
+const TRADING: Record<"gRPC" | "REST", () => Promise<TradingNeighbour>> = {
+  gRPC: async () => {
+    const debits = await grpcTrading();
+    return {
+      asked: () => debits.received.map(({ message }) => message.withdrawal_id),
+      silence: (on) => (debits.silent = on),
+      leftEarly: () => debits.received.every(({ cancelled, deadlineInMs }) => cancelled && deadlineInMs < 2900),
+      settings: { TRADING_GRPC_URL: `127.0.0.1:${debits.port}` },
+    };
+  },
+  REST: async () => {
+    const debits = await neighbour(() => ({ status: 200, json: { status: "debited" } }));
+    return {
+      asked: debits.keys,
+      silence: (on) => (debits.state = on ? "silent" : "up"),
+      leftEarly: () => debits.received.every(gaveUpEarly),
+      settings: { TRADING_DEBIT_TRANSPORT: "rest", TRADING_BASE_URL: debits.url },
+    };
+  },
+};
+
+async function grpcTrading(): Promise<GrpcTrading> {
+  const debits = new GrpcTrading();
+  await debits.start();
+  cleanups.push(() => Promise.resolve(debits.stop()));
+  return debits;
+}
+
+/** Keycloak's token endpoint; the service needs it as soon as it has an address of trading. */
+async function tokenEndpoint() {
+  const tokens = await neighbour(() => ({ status: 200, json: { access_token: "service-token", expires_in: 300 } }));
+  return Object.assign(tokens, { settings: { KEYCLOAK_TOKEN_URL: `${tokens.url}/token`, KEYCLOAK_CLIENT_SECRET: "only-in-tests" } });
+}
 
 async function database() {
   const postgres = new FakePostgres();
@@ -303,13 +358,14 @@ describe("the running service while its neighbours fail", () => {
     await vi.waitFor(() => expect(logged("Published an event in memory")).toEqual([expect.objectContaining({ type: "si.chance.payments.DepositSucceeded.v1" })]), PATIENT);
   });
 
-  it("limits its calls to trading as the settings say: what was sent is debited once, what was not is rejected", async () => {
+  it.each(["gRPC", "REST"] as const)("limits its calls to trading over %s as the settings say: what was sent is debited once, what was not is rejected", async (transport) => {
     stopTheClock();
-    const [provider, debits, tokens] = [await paymentProvider(), await trading(), await tokenEndpoint()];
-    debits.state = "silent";
+    const [provider, debits, tokens] = [await paymentProvider(), await TRADING[transport](), await tokenEndpoint()];
+    debits.silence(true);
     const { get, withdraw } = await start({
       ...provider.settings,
-      ...tradingSettings(debits, tokens),
+      ...debits.settings,
+      ...tokens.settings,
       ...FAST_RETRIES,
       TRADING_TIMEOUT_MS: "1500",
       OUTGOING_ATTEMPTS: "2",
@@ -318,18 +374,18 @@ describe("the running service while its neighbours fail", () => {
 
     let answered = false;
     const first = withdraw("first").finally(() => (answered = true));
-    await vi.waitFor(() => expect(debits.received).toHaveLength(1), PATIENT);
+    await vi.waitFor(() => expect(debits.asked()).toHaveLength(1), PATIENT);
     const refused = await withdraw("second");
     expect(refused).toMatchObject({ status: 503, code: "trading_unavailable", withdrawalId: expect.any(String) });
     expect(answered).toBe(false);
     const { id, status } = await first;
     expect(status).toBe("requested");
-    expect(debits.keys()).toEqual([id, id]);
-    await vi.waitFor(() => expect(debits.received.every(gaveUpEarly)).toBe(true), PATIENT);
+    expect(debits.asked()).toEqual([id, id]);
+    await vi.waitFor(() => expect(debits.leftEarly()).toBe(true), PATIENT);
     expect(await get(`/v1/withdrawals/${String(refused["withdrawalId"])}`)).toMatchObject({ status: "rejected", reason: "trading_unavailable" });
 
     // Trading may have made the debit: only the job may ask again, with the same key, and then sends the payout.
-    debits.state = "up";
+    debits.silence(false);
     later(2000);
     await vi.waitFor(() => expect(provider.keys()).toEqual([id]), PATIENT);
     provider.settle(`po_${id}`, "paid");
@@ -337,20 +393,20 @@ describe("the running service while its neighbours fail", () => {
       later(10_000);
       expect(await get(`/v1/withdrawals/${id}`)).toMatchObject({ status: "paid_out" });
     }, PATIENT);
-    expect(debits.keys()).toEqual([id, id, id]);
+    expect(debits.asked()).toEqual([id, id, id]);
     expect(provider.keys()).toEqual([id]);
   });
 
   it("gives Keycloak's token endpoint a timeout and a circuit of its own", async () => {
     stopTheClock();
-    const [debits, tokens] = [await trading(), await tokenEndpoint()];
+    const [debits, tokens] = [await TRADING.gRPC(), await tokenEndpoint()];
     tokens.state = "silent";
-    const { withdraw } = await start({ ...tradingSettings(debits, tokens), ...FAST_RETRIES, KEYCLOAK_TIMEOUT_MS: "1000", OUTGOING_ATTEMPTS: "10", OUTGOING_CIRCUIT_OPEN_MS: "1000" });
+    const { withdraw } = await start({ ...debits.settings, ...tokens.settings, ...FAST_RETRIES,KEYCLOAK_TIMEOUT_MS: "1000", OUTGOING_ATTEMPTS: "10", OUTGOING_CIRCUIT_OPEN_MS: "1000" });
 
     // Five failures open the circuit, which ends the attempts; trading never heard of the withdrawal.
     expect(await withdraw("first")).toMatchObject({ status: 503, code: "trading_unavailable" });
     expect(tokens.received).toHaveLength(5);
-    expect(debits.received).toEqual([]);
+    expect(debits.asked()).toEqual([]);
 
     tokens.state = "up";
     expect(await withdraw("second")).toMatchObject({ status: 503, code: "trading_unavailable" });
@@ -408,6 +464,34 @@ describe("the running service while its neighbours fail", () => {
     await provider.stop();
     await stopped;
     expect(logged("The payment provider failed a deposit check; it is tried again later")).toHaveLength(1);
+  });
+
+  it("keeps the gRPC connection to trading until the job has the answer to its debit, and closes it then", async () => {
+    stopTheClock();
+    const [debits, tokens] = [await grpcTrading(), await tokenEndpoint()];
+    const wire = new Wire(() => debits.port);
+    await wire.start();
+    cleanups.push(() => wire.stop());
+    debits.answers = Array.from({ length: 3 }, () => ({ code: status.UNAVAILABLE }));
+    const { stop, withdraw } = await start({ ...tokens.settings, ...FAST_RETRIES, TRADING_GRPC_URL: `127.0.0.1:${wire.port}`, TRADING_TIMEOUT_MS: "9000", OUTGOING_ATTEMPTS: "2" });
+    expect(await withdraw("repeated")).toMatchObject({ status: "requested" });
+
+    let answer = (): void => undefined;
+    debits.beforeAnswer = () => new Promise((resolve) => (answer = resolve));
+    later(60_000);
+    await vi.waitFor(() => expect(debits.received).toHaveLength(3), PATIENT);
+    const stopped = stop();
+    cleanups.pop();
+    await pause(200);
+    expect(exits).toEqual([]);
+    expect(wire.open).toBe(1);
+
+    // The job's first attempt fails, and it still gets its second.
+    debits.beforeAnswer = () => undefined;
+    answer();
+    await stopped;
+    expect(logged("A debit was repeated")).toEqual([expect.objectContaining({ outcome: "debited" })]);
+    await vi.waitFor(() => expect(wire.open).toBe(0), PATIENT);
   });
 
   it("leaves nothing running behind when it stops", async () => {

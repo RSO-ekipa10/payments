@@ -16,6 +16,7 @@ import { PostgresStore, createMigrationPool, createPool } from "./adapters/postg
 import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { TradingClient } from "./adapters/trading/trading-client.js";
+import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
@@ -107,12 +108,21 @@ async function main(): Promise<void> {
   }
 
   let trading: Trading;
+  let closeTrading = (): void => undefined;
   if (config.trading !== null) {
-    const { baseUrl, tokenUrl, clientId, clientSecret } = config.trading;
+    const { transport, tokenUrl, clientId, clientSecret } = config.trading;
     const tokens = new ClientCredentialsToken({ breakerOpenMs: config.outgoing.breakerOpenMs, timeoutMs: config.timeouts.keycloakMs, tokenUrl, clientId, clientSecret });
-    trading = new TradingClient({ ...config.outgoing, timeoutMs: config.timeouts.tradingMs, baseUrl, tokens });
+    const settings = { ...config.outgoing, timeoutMs: config.timeouts.tradingMs, tokens };
+    if (config.trading.transport === "grpc") {
+      const client = new TradingGrpcClient({ ...settings, address: config.trading.address });
+      closeTrading = () => client.close();
+      trading = client;
+    } else {
+      trading = new TradingClient({ ...settings, baseUrl: config.trading.baseUrl });
+    }
+    logger.info({ transport }, "Withdrawals are debited at trading");
   } else {
-    logger.warn({}, "TRADING_BASE_URL is not set: an in-memory trading stands in (APP_ENV=local)");
+    logger.warn({}, "Trading's address is not set: an in-memory trading stands in (APP_ENV=local)");
     trading = new FakeTrading();
   }
 
@@ -210,6 +220,8 @@ async function main(): Promise<void> {
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
         await jobs.stop();
+        // Only now: the job may have been in the middle of a debit.
+        closeTrading();
         runtimeConfig.stop();
         await consumer?.stop();
       },

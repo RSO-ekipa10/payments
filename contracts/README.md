@@ -7,7 +7,7 @@ These files come first and the code follows them; the tests fail where the two p
 | `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409`, `413`, `414`, `415` and `503` (with `Retry-After`) cases |
 | `asyncapi.yaml` | AsyncAPI 3.0: the four events payments publishes (DepositSucceeded, DepositFailed, WithdrawalSucceeded, WithdrawalFailed) and the two it consumes (TenantCreated, WithdrawalRefunded) |
 | `trading-debit.openapi.yaml` | **Proposal.** The debit that payments asks of trading in the withdrawal saga |
-| `external/trading-debit.proto` | Trading's own contract of the same debit over gRPC, a copy (below) |
+| `external/trading-debit.proto` | Trading's own contract of the same debit over gRPC, the way payments debits by default; a copy (below), which the service loads at start |
 
 ## Copies of other services' contracts
 

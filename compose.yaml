@@ -3,9 +3,10 @@
 #   docker compose up -d --build
 #   curl http://localhost:8080/health/ready
 # Tokens are always verified, so AUTH_JWKS_URL has to reach a key set: by default a Keycloak on the host at port 8081;
-# the end-to-end script serves its own (README, "Run it end to end"). Trading is not here: without TRADING_BASE_URL and
-# KEYCLOAK_TOKEN_URL, APP_ENV=local answers the debit with an in-memory trading. Tenants come as TenantCreated over
-# NATS, or from LOCAL_TENANT_IDS=<uuid>,<uuid> at start.
+# the end-to-end script serves its own (README, "Run it end to end"). Trading is not here: APP_ENV=local answers the
+# debit with an in-memory trading. For a real one set TRADING_GRPC_URL=<host>:<port>, KEYCLOAK_TOKEN_URL and
+# KEYCLOAK_CLIENT_SECRET, or TRADING_BASE_URL with TRADING_DEBIT_TRANSPORT=rest. Tenants come as TenantCreated over NATS,
+# or from LOCAL_TENANT_IDS=<uuid>,<uuid> at start.
 # Every password, key and secret below is a local value for this file only.
 name: chance-payments
 
@@ -65,6 +66,11 @@ services:
       PROVIDER_BASE_URL: http://payment-provider:8080
       PROVIDER_API_KEY: local-provider-api-key
       WEBHOOK_SECRET: local-provider-webhook-secret
+      TRADING_DEBIT_TRANSPORT: ${TRADING_DEBIT_TRANSPORT:-grpc}
+      TRADING_GRPC_URL: ${TRADING_GRPC_URL:-}
+      TRADING_BASE_URL: ${TRADING_BASE_URL:-}
+      KEYCLOAK_TOKEN_URL: ${KEYCLOAK_TOKEN_URL:-}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-}
       DEPOSIT_SUCCESS_URL: http://localhost:5173/deposits/success
       DEPOSIT_CANCEL_URL: http://localhost:5173/deposits/cancelled
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://host.docker.internal:8081/realms/chance/protocol/openid-connect/certs}

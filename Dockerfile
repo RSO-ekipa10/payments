@@ -1,6 +1,6 @@
 # Image of the payments service in two stages: the build stage compiles the TypeScript, the runtime stage holds only
-# the production dependencies and the compiled code. The base image is pinned by tag and digest (the Node.js major of
-# "engines" in package.json); Dependabot proposes the updates.
+# the production dependencies, the compiled code and the files it reads at start. The base image is pinned by tag and
+# digest (the Node.js major of "engines" in package.json); Dependabot proposes the updates.
 
 # --- build -------------------------------------------------------------------------------------------------
 FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS build
@@ -25,8 +25,9 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
     && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn-*
 
 COPY --from=build /app/dist ./dist
-# The SQL is read at start; the runner finds it beside dist/.
+# Read at start, from beside dist/: the SQL of the migrations and trading's proto.
 COPY migrations ./migrations
+COPY contracts/external ./contracts/external
 
 # The base image's unprivileged user; the chart enforces a non-root user and a read-only file system as well.
 USER node
