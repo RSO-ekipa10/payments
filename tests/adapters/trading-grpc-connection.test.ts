@@ -151,11 +151,11 @@ describe("the connection of the TradingGrpcClient", () => {
     await pass(2 * SECOND);
     const second = client.debit(debit);
     expect((await ended(first)).kind).toBe("unknown");
-    // The connection both have waited for comes at last. The clock stands still until the debit is through: its second
-    // left would be over before a busy machine has done the handshake.
+    // The connection both have waited for comes at last. The clock stands still until the answer is back: the second left
+    // would be over before a busy machine has done the handshake, or read the answer.
     for (const socket of waiting) socket.pipe(connect(server.port, "127.0.0.1")).pipe(socket);
-    while (server.received.length === 0) await new Promise((resolve) => realTimeout(resolve, 1));
-    expect(await ended(second)).toEqual({ kind: "debited" });
+    expect(await second).toEqual({ kind: "debited" });
+    expect(server.received).toHaveLength(1);
   });
 
   it("stays after an answer of trading itself, also while trading ends it", async () => {
