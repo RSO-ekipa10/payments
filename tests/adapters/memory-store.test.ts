@@ -70,6 +70,22 @@ describe("MemoryStore: tenants", () => {
     expect(store.snapshot()).toEqual(before);
   });
 
+  it("runs what waits for the commit once the change can be read, and not at all when the work throws", async () => {
+    const store = await storeWith(TENANT_A);
+    const stored: (number | undefined)[] = [];
+    const insert = (n: number, fail: boolean) =>
+      store.tenantTransaction(TENANT_A, async (r) => {
+        r.afterCommit(() => stored.push(store.snapshot().tenants.get(TENANT_A)?.deposits.length));
+        await r.deposits.insert(deposit(n));
+        if (fail) throw new Error("boom");
+      });
+
+    await expect(insert(1, true)).rejects.toThrow("boom");
+    expect(stored).toEqual([]);
+    await insert(2, false);
+    expect(stored).toEqual([1]);
+  });
+
   it("runs transactions one after the other", async () => {
     const store = await storeWith(TENANT_A);
     const order: string[] = [];
@@ -114,8 +130,10 @@ describe("MemoryStore: inbox, provider events and outbox", () => {
       await r.outbox.add(message(3, minutes(3)));
     });
     const { outbox } = store.repositories;
+    await expect(outbox.oldestWaiting()).resolves.toEqual(minutes(1));
     await outbox.markPublished(id(1), minutes(10));
     await outbox.markFailed(id(2), "broker down");
+    await expect(outbox.oldestWaiting()).resolves.toEqual(minutes(2));
 
     await expect(outbox.claimBatch(5)).resolves.toMatchObject([{ id: id(2), attempts: 1, lastError: "broker down" }, { id: id(3) }]);
     await expect(outbox.purgePublished(minutes(11))).resolves.toBe(1);

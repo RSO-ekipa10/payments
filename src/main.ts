@@ -10,6 +10,7 @@ import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { createMoneyCounters } from "./adapters/metrics/money-counters.js";
+import { registerOutboxAge } from "./adapters/metrics/outbox-age.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
@@ -135,6 +136,7 @@ async function main(): Promise<void> {
   // The pool's gauges come with a database; the memory store has no pool to report.
   const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
   const counters = createMoneyCounters(metrics.registry);
+  registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });
 
   const deps: PaymentsDeps = { store, clock: systemClock, ids: randomIds, logger, provider, trading, settings: runtimeConfig, flags, counters, checkout: config.checkout };
   const useCases = createUseCases(deps);

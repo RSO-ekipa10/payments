@@ -55,8 +55,8 @@ afterAll(async () => {
 
 /** What the unit tests give the use cases, but over PostgreSQL and with real ids. */
 function depsOver(overrides: Partial<PaymentsDeps> = {}) {
-  const { deps: core, settings } = createCore();
-  const deps = { ...core, settings, store, ids: randomIds, logger, provider: new FakePaymentProvider() };
+  const { deps: core, settings, counters } = createCore();
+  const deps = { ...core, settings, counters, store, ids: randomIds, logger, provider: new FakePaymentProvider() };
   return { ...deps, ...overrides } as typeof deps;
 }
 
@@ -176,7 +176,9 @@ describe("the outbox relay over NATS", () => {
 
     const manager = await jetstreamManager(nats);
     const messages = async () => (await manager.streams.info("PAYMENTS")).state.messages;
+    await expect(store.repositories.outbox.oldestWaiting()).resolves.toEqual(deps.clock.now());
     await relay.runOnce();
+    await expect(store.repositories.outbox.oldestWaiting()).resolves.toBeNull();
     const published = await messages();
     // A relay that dies before it marks its rows publishes them again: the broker drops the repeats by message id.
     await pool.query("UPDATE shared.outbox SET published_at = NULL");
@@ -201,6 +203,21 @@ describe("concurrent work over PostgreSQL", () => {
 
     expect(results.map((result) => result.created).sort()).toEqual([false, true]);
     expect(deps.provider.sessions()).toHaveLength(1);
+    expect(deps.counters.counted).toEqual(["deposit started 900"]);
+  });
+
+  it("counts a deposit as paid once when several webhooks about it arrive together", async () => {
+    const tenantId = tenant(7);
+    await store.transaction((repos) => repos.tenants.provision(tenantId, new Date()));
+    const deps = depsOver();
+    const { deposit } = await createDeposit(deps, tenantCaller("user-1", tenantId), { idempotencyKey: "paid-once", amount: 900 });
+    const objectId = deposit.providerSessionId ?? "";
+    deps.provider.pay(objectId);
+
+    const outcomes = await Promise.all(["evt_a", "evt_a", "evt_b"].map((id) => handleProviderEvent(deps, { id, type: "t", objectKind: "checkout_session", objectId, correlationId: "corr" })));
+
+    expect(outcomes.filter((outcome) => outcome === "processed")).toHaveLength(1);
+    expect(deps.counters.counted).toEqual(["deposit started 900", "deposit paid 900"]);
   });
 
   it("holds no connection while the provider is slow: with a pool of two and six deposits waiting, the readiness ping answers", async () => {

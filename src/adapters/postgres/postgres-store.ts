@@ -1,6 +1,7 @@
 import pg from "pg";
 import type { CloudEvent } from "../../domain/events.js";
 import type { Logger, OutboxRepository, OutboxRow, Repositories, Store, TenantRepositories } from "../../usecases/ports.js";
+import { withAfterCommit } from "../after-commit.js";
 import { tenantSchemaName } from "./migrate.js";
 import { depositRepository, inboxRepository, providerEventRepository, purge, tenantRegistryRepository, withdrawalRepository } from "./postgres-repositories.js";
 import { useTenantSchema } from "./tenant-scope.js";
@@ -61,6 +62,10 @@ function outboxRepository(db: Queryable): OutboxRepository {
     async markFailed(id, error) {
       await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
     },
+    async oldestWaiting() {
+      const { rows } = await db.query<{ oldest: Date | null }>("SELECT min(created_at) AS oldest FROM shared.outbox WHERE published_at IS NULL");
+      return rows[0]?.oldest ?? null;
+    },
     purgePublished: (olderThan) => purge(db, "shared.outbox", "published_at", olderThan),
   };
 }
@@ -94,12 +99,14 @@ export class PostgresStore implements Store {
   async tenantTransaction<T>(tenantId: string, work: (repositories: TenantRepositories) => Promise<T>): Promise<T> {
     // A crafted id is refused before it costs a connection (as a rejection: async); useTenantSchema checks it again.
     tenantSchemaName(tenantId);
-    return withClient(this.pool, (client) =>
-      inTransaction(client, async () => {
-        await useTenantSchema(client, tenantId);
-        const id = tenantId.toLowerCase();
-        return work({ ...repositoriesOver(client, true, this.logger), deposits: depositRepository(client, id), withdrawals: withdrawalRepository(client, id) });
-      }),
+    return withAfterCommit((afterCommit) =>
+      withClient(this.pool, (client) =>
+        inTransaction(client, async () => {
+          await useTenantSchema(client, tenantId);
+          const id = tenantId.toLowerCase();
+          return work({ ...repositoriesOver(client, true, this.logger), deposits: depositRepository(client, id), withdrawals: withdrawalRepository(client, id), afterCommit });
+        }),
+      ),
     );
   }
 

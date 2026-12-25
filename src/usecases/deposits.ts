@@ -4,7 +4,7 @@ import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
 import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
 import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
-import type { Caller, CheckoutSessionStatus, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
+import type { Caller, CheckoutSessionStatus, DepositOutcome, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
@@ -66,7 +66,10 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
     });
     // The job's first look waits a minute: time enough for this request to finish parts 2 and 3 itself.
     const fresh = guardDomain(() => deferDepositCheck(made, addMs(now, reconcileDelayMs(0)), now));
-    if (await repos.deposits.insert(fresh)) return { deposit: fresh, created: true };
+    if (await repos.deposits.insert(fresh)) {
+      repos.afterCommit(() => deps.counters.deposit("started", amount));
+      return { deposit: fresh, created: true };
+    }
     // A request with the same key committed in between.
     const raced = await earlierDeposit(repos, caller, key, hash);
     if (raced === null) throw new Unavailable("deposit_busy", "Another request with this Idempotency-Key is still running, try again", 1);
@@ -127,11 +130,20 @@ export function depositVerdictOf(status: CheckoutSessionStatus): DepositVerdict 
   }
 }
 
+const outcomeOf = (verdict: DepositVerdict): DepositOutcome => (verdict.to === "succeeded" ? "paid" : verdict.reason === "expired" ? "expired" : "failed");
+
 /**
  * Ends a pending deposit and writes its event in the same transaction, so neither exists without the other. `trigger`
  * is what the event was caused by; its correlation id is the deposit's own request's.
  */
-export async function settleDeposit(repos: TenantRepositories, deps: Pick<UseCaseDeps, "ids">, deposit: Deposit, verdict: DepositVerdict, trigger: Caller, now: Date): Promise<Deposit> {
+export async function settleDeposit(
+  repos: TenantRepositories,
+  deps: Pick<UseCaseDeps, "ids" | "counters">,
+  deposit: Deposit,
+  verdict: DepositVerdict,
+  trigger: Caller,
+  now: Date,
+): Promise<Deposit> {
   const context = eventContext(deps, inCorrelationOf(deposit, trigger), now);
   const settled = guardDomain(() => (verdict.to === "succeeded" ? succeedDeposit(deposit, now) : failDeposit(deposit, verdict.reason, now)));
   const event =
@@ -140,5 +152,6 @@ export async function settleDeposit(repos: TenantRepositories, deps: Pick<UseCas
       : outboxMessage("DepositFailed", depositFailedEvent(settled, verdict.reason, now, context), settled.id, now);
   await repos.deposits.save(settled);
   await repos.outbox.add(event);
+  repos.afterCommit(() => deps.counters.deposit(outcomeOf(verdict), settled.amount));
   return settled;
 }

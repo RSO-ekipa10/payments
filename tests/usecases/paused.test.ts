@@ -51,7 +51,7 @@ describe.each(KINDS)("while $flag are paused", ({ flag, other, start, rows, call
 
     await expect(start(saga.deps, tenantCaller(), input)).resolves.toEqual({ ...first, created: false });
     await expect(start(saga.deps, tenantCaller(), { ...input, amount: 501 })).rejects.toThrow(Conflict);
-    expect(saga.counters.counted).toEqual([]);
+    expect(saga.counters.counted).not.toContain(`${flag} refused`);
   });
 
   it("goes on for other organizations when only one is paused", async () => {
@@ -142,6 +142,6 @@ describe("what had begun before both were paused", () => {
       await expect(requestWithdrawal(deps, tenantCaller(), { idempotencyKey: "w", amount: 500 })).rejects.toThrow(InsufficientCredits);
     });
     await expect(requestWithdrawal(saga.deps, tenantCaller(), { idempotencyKey: "w", amount: 500 })).rejects.toThrow(InsufficientCredits);
-    expect(saga.counters.counted).toEqual([]);
+    expect(saga.counters.counted).not.toContain("withdrawals refused");
   });
 });

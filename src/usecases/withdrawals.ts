@@ -56,7 +56,7 @@ function afterDebit(withdrawal: Withdrawal, outcome: DebitOutcome, from: "reques
  * Stores trading's answer on the withdrawal, read again under a lock. One that left requested meanwhile (the request
  * and the job can both have asked) keeps what the other stored.
  */
-export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, withdrawal: Withdrawal, outcome: DebitOutcome, from: "request" | "job"): Promise<Withdrawal> {
+export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock" | "counters">, withdrawal: Withdrawal, outcome: DebitOutcome, from: "request" | "job"): Promise<Withdrawal> {
   return deps.store.tenantTransaction(withdrawal.tenantId, async (repos) => {
     const current = await repos.withdrawals.get(withdrawal.id, { forUpdate: true });
     if (current === null) throw new Error(`The withdrawal ${withdrawal.id} is gone`);
@@ -67,6 +67,7 @@ export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, wi
     if (from === "request" && outcome.kind === "not_sent" && claimedByJob) return current;
     const next = guardDomain(() => afterDebit(current, outcome, from, deps.clock.now()));
     await repos.withdrawals.save(next);
+    if (next.status === "rejected") repos.afterCommit(() => deps.counters.withdrawal("rejected", next.amount));
     return next;
   });
 }
@@ -101,7 +102,10 @@ export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller
       now,
     });
     const fresh: Withdrawal = { ...made, nextDebitAt: addMs(now, DEBIT_GRACE_MS) };
-    if (await repos.withdrawals.insert(fresh)) return { withdrawal: fresh, created: true };
+    if (await repos.withdrawals.insert(fresh)) {
+      repos.afterCommit(() => deps.counters.withdrawal("requested", amount));
+      return { withdrawal: fresh, created: true };
+    }
     const raced = await earlierWithdrawal(repos, caller, key, hash);
     if (raced === null) throw new Unavailable("withdrawal_busy", "Another request with this Idempotency-Key is still running, try again", 1);
     return { withdrawal: raced, created: false };
@@ -147,7 +151,7 @@ export function payoutVerdictOf(status: PayoutStatus): PayoutVerdict | null {
  */
 export async function settleWithdrawal(
   repos: TenantRepositories,
-  deps: Pick<UseCaseDeps, "ids" | "logger">,
+  deps: Pick<UseCaseDeps, "ids" | "logger" | "counters">,
   withdrawal: Withdrawal,
   verdict: PayoutVerdict,
   trigger: Caller,
@@ -158,6 +162,7 @@ export async function settleWithdrawal(
     const paid = guardDomain(() => markPaidOut(withdrawal, now));
     await repos.withdrawals.save(paid);
     await repos.outbox.add(outboxMessage("WithdrawalSucceeded", withdrawalSucceededEvent(paid, now, context), paid.id, now));
+    repos.afterCommit(() => deps.counters.withdrawal("paid", paid.amount));
     return paid;
   }
   const failed = guardDomain(() => failWithdrawal(withdrawal, verdict.reason, now));

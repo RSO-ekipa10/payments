@@ -3,6 +3,7 @@ import type { Deposit } from "../../domain/deposit.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
 import { TenantNotReady } from "../../usecases/errors.js";
 import type { DepositRepository, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
+import { withAfterCommit } from "../after-commit.js";
 
 interface TenantRows {
   deposits: Deposit[];
@@ -31,6 +32,12 @@ function removeOlder<T>(rows: T[], at: (row: T) => Date | null, olderThan: Date)
 }
 
 function sharedRepositories(state: () => MemoryState): Repositories {
+  /** Copies of the unpublished rows, oldest first. */
+  const waiting = (): OutboxRow[] =>
+    state()
+      .outbox.filter((row) => row.publishedAt === null)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+      .map((row) => ({ ...row }));
   return {
     outbox: {
       add(message) {
@@ -38,14 +45,8 @@ function sharedRepositories(state: () => MemoryState): Repositories {
         return Promise.resolve();
       },
       // Transactions run one at a time here, so a claim is always the only one.
-      claimBatch: (limit) =>
-        Promise.resolve(
-          state()
-            .outbox.filter((row) => row.publishedAt === null)
-            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
-            .slice(0, limit)
-            .map((row) => ({ ...row })),
-        ),
+      claimBatch: (limit) => Promise.resolve(waiting().slice(0, limit)),
+      oldestWaiting: () => Promise.resolve(waiting()[0]?.createdAt ?? null),
       markPublished(id, at) {
         const row = state().outbox.find((candidate) => candidate.id === id);
         if (row) row.publishedAt = at;
@@ -165,11 +166,13 @@ export class MemoryStore implements Store {
     // As in PostgreSQL: an id that is no UUID is refused before anything happens.
     if (!isUuid(tenantId)) return Promise.reject(new Error("A tenant id must be a UUID"));
     const id = tenantId.toLowerCase();
-    return this.inTurn((draft) => {
-      const tenant = draft.tenants.get(id);
-      if (!tenant) throw new TenantNotReady(id);
-      return work({ ...sharedRepositories(() => draft), deposits: depositRepository(() => tenant, id), withdrawals: withdrawalRepository(() => tenant, id) });
-    });
+    return withAfterCommit((afterCommit) =>
+      this.inTurn((draft) => {
+        const tenant = draft.tenants.get(id);
+        if (!tenant) throw new TenantNotReady(id);
+        return work({ ...sharedRepositories(() => draft), deposits: depositRepository(() => tenant, id), withdrawals: withdrawalRepository(() => tenant, id), afterCommit });
+      }),
+    );
   }
 
   ping(): Promise<void> {
