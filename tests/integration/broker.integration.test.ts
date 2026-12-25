@@ -176,7 +176,9 @@ describe("the outbox relay over NATS", () => {
 
     const manager = await jetstreamManager(nats);
     const messages = async () => (await manager.streams.info("PAYMENTS")).state.messages;
+    await expect(store.repositories.outbox.oldestWaiting()).resolves.toEqual(deps.clock.now());
     await relay.runOnce();
+    await expect(store.repositories.outbox.oldestWaiting()).resolves.toBeNull();
     const published = await messages();
     // A relay that dies before it marks its rows publishes them again: the broker drops the repeats by message id.
     await pool.query("UPDATE shared.outbox SET published_at = NULL");

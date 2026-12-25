@@ -274,7 +274,7 @@ describe("the running service while its neighbours fail", () => {
 
   it("answers 503 while the database hangs or is gone, refuses what is over the limit at once, never a probe, and recovers", async () => {
     const postgres = await database();
-    const { get } = await start({ ...postgres.settings, DATABASE_STATEMENT_TIMEOUT_MS: "2000", MAX_REQUESTS_IN_FLIGHT: "2", MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "2" });
+    const { get, metric } = await start({ ...postgres.settings, DATABASE_STATEMENT_TIMEOUT_MS: "2000", MAX_REQUESTS_IN_FLIGHT: "2", MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "2" });
     // It answers that it has no such tenant.
     expect(await get(SOME_DEPOSIT)).toMatchObject({ code: "tenant_not_ready" });
     expect(postgres.parameters.at(-1)).toMatchObject({ statement_timeout: "2000", idle_in_transaction_session_timeout: "10000" });
@@ -286,6 +286,9 @@ describe("the running service while its neighbours fail", () => {
     expect(await Promise.race(answers)).toMatchObject({ status: 503, code: "overloaded", retryAfter: "2" });
     expect(await get("/health/live")).toMatchObject({ status: "up" });
     expect(waiting).toBe(2);
+    // A scrape does not wait for the database, and only what comes from there is missing.
+    expect(await metric("outbox_oldest_event_age_seconds")).toBeNaN();
+    expect(await metric('db_pool_connections{state="total"}')).toBeGreaterThan(0);
     const late = (await Promise.all(answers)).filter(({ code }) => code !== "overloaded");
     expect(late).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ status: 503, code: "database_unavailable", retryAfter: "5" }) as unknown));
 
@@ -433,18 +436,20 @@ describe("the running service while its neighbours fail", () => {
 
   it("starts and serves without its broker, and finds it when it comes", async () => {
     const [provider, port] = [await paymentProvider(), await freePort()];
-    const { deposit, webhook } = await start({ ...provider.settings, NATS_URL: `nats://127.0.0.1:${port}` });
+    const { deposit, webhook, metric } = await start({ ...provider.settings, NATS_URL: `nats://127.0.0.1:${port}` });
     const { id } = await deposit("paid");
     provider.settle(`cs_${id}`, "completed");
     expect(await webhook("checkout.session.completed", "checkout_session", `cs_${id}`)).toMatchObject({ status: "processed" });
     // The event waits in the outbox.
     await vi.waitFor(() => expect(logged("Could not publish an event").length).toBeGreaterThan(1), PATIENT);
+    expect(await metric("outbox_oldest_event_age_seconds")).toBeGreaterThan(0);
 
     const broker = new FakeNats();
     await broker.up(port);
     cleanups.splice(-1, 0, () => broker.down());
 
     await vi.waitFor(() => expect(broker.subjectsIn("PAYMENTS")).toEqual([`chance.payments.DepositSucceeded.${TENANT_A}`]), PATIENT);
+    await vi.waitFor(async () => expect(await metric("outbox_oldest_event_age_seconds")).toBe(0), PATIENT);
     await vi.waitFor(() => expect(new Set(broker.names)).toEqual(new Set(["payments", "payments-consumers"])), PATIENT);
   });
 

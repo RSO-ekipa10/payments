@@ -62,6 +62,10 @@ function outboxRepository(db: Queryable): OutboxRepository {
     async markFailed(id, error) {
       await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
     },
+    async oldestWaiting() {
+      const { rows } = await db.query<{ oldest: Date | null }>("SELECT min(created_at) AS oldest FROM shared.outbox WHERE published_at IS NULL");
+      return rows[0]?.oldest ?? null;
+    },
     purgePublished: (olderThan) => purge(db, "shared.outbox", "published_at", olderThan),
   };
 }

@@ -45,6 +45,8 @@ export interface OutboxRepository {
   markPublished(id: string, at: Date): Promise<void>;
   /** Counts a failed attempt and keeps its error; the row stays unpublished. */
   markFailed(id: string, error: string): Promise<void>;
+  /** When the oldest unpublished row was written; null when none waits. */
+  oldestWaiting(): Promise<Date | null>;
   /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */
   purgePublished(olderThan: Date): Promise<number>;
 }

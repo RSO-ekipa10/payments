@@ -32,6 +32,12 @@ function removeOlder<T>(rows: T[], at: (row: T) => Date | null, olderThan: Date)
 }
 
 function sharedRepositories(state: () => MemoryState): Repositories {
+  /** Copies of the unpublished rows, oldest first. */
+  const waiting = (): OutboxRow[] =>
+    state()
+      .outbox.filter((row) => row.publishedAt === null)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+      .map((row) => ({ ...row }));
   return {
     outbox: {
       add(message) {
@@ -39,14 +45,8 @@ function sharedRepositories(state: () => MemoryState): Repositories {
         return Promise.resolve();
       },
       // Transactions run one at a time here, so a claim is always the only one.
-      claimBatch: (limit) =>
-        Promise.resolve(
-          state()
-            .outbox.filter((row) => row.publishedAt === null)
-            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
-            .slice(0, limit)
-            .map((row) => ({ ...row })),
-        ),
+      claimBatch: (limit) => Promise.resolve(waiting().slice(0, limit)),
+      oldestWaiting: () => Promise.resolve(waiting()[0]?.createdAt ?? null),
       markPublished(id, at) {
         const row = state().outbox.find((candidate) => candidate.id === id);
         if (row) row.publishedAt = at;
