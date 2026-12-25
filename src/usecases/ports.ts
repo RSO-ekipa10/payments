@@ -2,6 +2,7 @@ import type { ReceivedEvent } from "../domain/consumed-events.js";
 import type { Deposit } from "../domain/deposit.js";
 import type { CloudEvent } from "../domain/events.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
+import type { FlagName } from "./flags.js";
 
 // Ports: everything a use case needs from the outside world, as interfaces; the adapters implement them (ADR-001).
 // The data is in two places: the shared schema (outbox, inbox, provider events, tenant registry) and one schema per
@@ -242,6 +243,18 @@ export interface Trading {
 export interface RuntimeSettings {
   /** Payments declines new payouts itself, to show the refund path of the saga. */
   forcePayoutFailure(): boolean;
+}
+
+/** Whom a flag is asked for: both from the verified token, never from the request. */
+export interface FlagSubject {
+  tenantId: string;
+  userId: string;
+}
+
+/** The switches of the service (ADR-073), asked anew each time they are needed. */
+export interface FeatureFlags {
+  /** Is it on for this user in this organization? Never rejects: what cannot be decided is the flag's default. */
+  isOn(flag: FlagName, subject: FlagSubject): Promise<boolean>;
 }
 
 export interface Logger {

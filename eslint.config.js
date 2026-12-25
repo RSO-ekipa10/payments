@@ -6,7 +6,7 @@ import tseslint from "typescript-eslint";
 // framework, when a use case imports an adapter or the web layer, or when an adapter imports the web layer.
 const frameworks = ["fastify", "pg", "jose", "cockatiel", "uuid", "pino"];
 // `paths` takes whole names only, so these go into `patterns`.
-const frameworkFamilies = ["@grpc/*", "@nats-io/*", "pg/*"];
+const frameworkFamilies = ["@grpc/*", "@nats-io/*", "@openfeature/*", "pg/*"];
 const outer = (layers) => layers.flatMap((layer) => [`**/${layer}/**`, `../${layer}`, `../../${layer}`]);
 
 export default defineConfig(
