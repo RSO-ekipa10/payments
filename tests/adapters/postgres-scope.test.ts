@@ -23,9 +23,12 @@ class RecordingClient extends EventEmitter {
   /** The rowCount of statements that start with a prefix; otherwise the number of `rows`. */
   rowCounts: [prefix: string, count: number][] = [];
   rows: unknown[] = [];
+  /** The statement that fails. */
+  failing: string | null = null;
 
   query(sql: string, values?: unknown[]) {
     this.statements.push({ sql, values });
+    if (sql === this.failing) return Promise.reject(new Error(`${sql} failed`));
     if (sql.startsWith("SELECT 1 FROM shared.tenant_registry")) {
       const known = this.registered.has(String(values?.[0]));
       return Promise.resolve({ rows: known ? [{}] : [], rowCount: known ? 1 : 0 });
@@ -105,6 +108,26 @@ describe("PostgresStore.tenantTransaction", () => {
       expect(client.sql).not.toContain("COMMIT");
       expect(client.released).toBe(true);
     }
+  });
+
+  it("runs what waits for the commit after it, and not at all when the work or the COMMIT itself fails", async () => {
+    const seen: string[][] = [];
+    const attempt = (client: RecordingClient, fail: boolean) => {
+      client.registered.add(TENANT_A);
+      return new PostgresStore(poolOf(client)).tenantTransaction(TENANT_A, (r) => {
+        r.afterCommit(() => seen.push(client.sql));
+        return fail ? Promise.reject(new Error("the work failed")) : Promise.resolve("done");
+      });
+    };
+    const uncommitted = new RecordingClient();
+    uncommitted.failing = "COMMIT";
+
+    await expect(attempt(new RecordingClient(), true)).rejects.toThrow("the work failed");
+    await expect(attempt(uncommitted, false)).rejects.toThrow("COMMIT failed");
+    expect(seen).toEqual([]);
+
+    await expect(attempt(new RecordingClient(), false)).resolves.toBe("done");
+    expect(seen.map((sql) => sql.at(-1))).toEqual(["COMMIT"]);
   });
 
   it("refuses an id that is no UUID before it takes a connection", async () => {

@@ -319,7 +319,6 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
 | `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
-| `flag_refusals_total` | counter, of this service alone | `flag`: `deposits` or `withdrawals`, the one that was off |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
   The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts before the API does
@@ -340,6 +339,29 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
   `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
   reaches the port. `podAnnotations` adds further annotations to the Pods and refuses the `prometheus.io/` ones.
+
+### What becomes of the money
+
+A request can answer `201` and its deposit still come to nothing. These counters are this service's own
+(`src/adapters/metrics/money-counters.ts`) and count what the use cases decide:
+
+| Series | Label values | Good for |
+|---|---|---|
+| `deposits_total` | `outcome`: `started`, `paid`, `expired` (nobody paid in time), `failed` (declined, or the provider was never reached) | Many started and few paid: the way to the payment page or back is broken, though every request succeeds |
+| `withdrawals_total` | `outcome`: `requested`, `rejected` (nothing was debited), `paid`, `refunded` (the payout failed and the credits are back) | The share that ends paid, below |
+| `credits_moved_total` | `direction`: `in` (paid deposits), `out` (paid withdrawals) | How much money goes through, in credits, which are EUR cents |
+| `flag_refusals_total` | `flag`: `deposits`, `withdrawals` | Whom a switched-off flag hits, and whether it is still off |
+
+Each is counted once, after the transaction that decided it has committed. A repeated request, a webhook or event that
+comes again and a job's next try decide nothing, so they count nothing. There is no tenant label: `http_requests_total`
+has it. A new Pod starts from 0, which `rate` and `increase` allow for; the exact numbers are in the database.
+
+The share of the withdrawals of the last day that ended paid:
+
+```promql
+sum(increase(withdrawals_total{outcome="paid"}[1d]))
+  / sum(increase(withdrawals_total{outcome=~"paid|rejected|refunded"}[1d]))
+```
 
 ## Run and test
 

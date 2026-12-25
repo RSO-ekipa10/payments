@@ -116,6 +116,8 @@ export interface Repositories {
 export interface TenantRepositories extends Repositories {
   deposits: DepositRepository;
   withdrawals: WithdrawalRepository;
+  /** Runs `work` once the transaction has committed, never when it was rolled back: for what no rollback takes back. */
+  afterCommit(work: () => void): void;
 }
 
 export interface Store {
@@ -257,8 +259,18 @@ export interface FeatureFlags {
   isOn(flag: FlagName, subject: FlagSubject): Promise<boolean>;
 }
 
-/** What happened to deposits and withdrawals, counted where it is decided. */
+/** expired: the buyer never paid. failed: they declined, or the provider was never reached. */
+export type DepositOutcome = "started" | "paid" | "expired" | "failed";
+/** One that ends well is requested and paid. After a failed payout it is refunded, once trading has given the credits back. */
+export type WithdrawalOutcome = "requested" | "rejected" | "paid" | "refunded";
+
+/**
+ * What happened to deposits and withdrawals, counted where it is decided and once it has committed. A repeated request,
+ * webhook, event or job decides nothing, so it counts nothing.
+ */
 export interface MoneyCounters {
+  deposit(outcome: DepositOutcome, amount: number): void;
+  withdrawal(outcome: WithdrawalOutcome, amount: number): void;
   /** A new one was refused because its flag is off. */
   refused(flag: FlagName): void;
 }
@@ -274,6 +286,7 @@ export interface UseCaseDeps {
   clock: Clock;
   ids: IdGenerator;
   logger: Logger;
+  counters: MoneyCounters;
 }
 
 /** Where the payment page sends the buyer back: settings, never anything from a request. */
@@ -288,6 +301,5 @@ export interface PaymentsDeps extends UseCaseDeps {
   trading: Trading;
   settings: RuntimeSettings;
   flags: FeatureFlags;
-  counters: MoneyCounters;
   checkout: CheckoutUrls;
 }

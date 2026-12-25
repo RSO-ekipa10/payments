@@ -3,6 +3,7 @@ import type { Deposit } from "../../domain/deposit.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
 import { TenantNotReady } from "../../usecases/errors.js";
 import type { DepositRepository, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
+import { withAfterCommit } from "../after-commit.js";
 
 interface TenantRows {
   deposits: Deposit[];
@@ -165,11 +166,13 @@ export class MemoryStore implements Store {
     // As in PostgreSQL: an id that is no UUID is refused before anything happens.
     if (!isUuid(tenantId)) return Promise.reject(new Error("A tenant id must be a UUID"));
     const id = tenantId.toLowerCase();
-    return this.inTurn((draft) => {
-      const tenant = draft.tenants.get(id);
-      if (!tenant) throw new TenantNotReady(id);
-      return work({ ...sharedRepositories(() => draft), deposits: depositRepository(() => tenant, id), withdrawals: withdrawalRepository(() => tenant, id) });
-    });
+    return withAfterCommit((afterCommit) =>
+      this.inTurn((draft) => {
+        const tenant = draft.tenants.get(id);
+        if (!tenant) throw new TenantNotReady(id);
+        return work({ ...sharedRepositories(() => draft), deposits: depositRepository(() => tenant, id), withdrawals: withdrawalRepository(() => tenant, id), afterCommit });
+      }),
+    );
   }
 
   ping(): Promise<void> {

@@ -9,7 +9,7 @@ import { webhookSignature } from "../../src/domain/webhook-signature.js";
 import { createLogger } from "../../src/logger.js";
 import { createUseCases } from "../../src/usecases/application.js";
 import type { FlagName } from "../../src/usecases/flags.js";
-import type { Caller, Clock, FeatureFlags, FlagSubject, IdGenerator, Logger, MoneyCounters, PaymentsDeps, RuntimeSettings } from "../../src/usecases/ports.js";
+import type { Caller, Clock, DepositOutcome, FeatureFlags, FlagSubject, IdGenerator, Logger, MoneyCounters, PaymentsDeps, RuntimeSettings, WithdrawalOutcome } from "../../src/usecases/ports.js";
 import type { TenantCaller } from "../../src/usecases/support.js";
 import { parseAmount } from "../../src/domain/amount.js";
 import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
@@ -89,6 +89,12 @@ export class TestFlags implements FeatureFlags {
 /** Keeps what was counted, in order. */
 export class RecordingCounters implements MoneyCounters {
   readonly counted: string[] = [];
+  deposit(outcome: DepositOutcome, amount: number): void {
+    this.counted.push(`deposit ${outcome} ${amount}`);
+  }
+  withdrawal(outcome: WithdrawalOutcome, amount: number): void {
+    this.counted.push(`withdrawal ${outcome} ${amount}`);
+  }
   refused(flag: FlagName): void {
     this.counted.push(`${flag} refused`);
   }

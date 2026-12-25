@@ -72,5 +72,6 @@ export const withdrawalRefundedHandler = (deps: UseCaseDeps): ConsumedEventHandl
         return;
       }
       await repos.withdrawals.save(guardDomain(() => markRefunded(withdrawal, now)));
+      repos.afterCommit(() => deps.counters.withdrawal("refunded", withdrawal.amount));
     },
   });

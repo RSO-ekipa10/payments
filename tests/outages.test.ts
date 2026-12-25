@@ -523,6 +523,9 @@ describe("the running service while its neighbours fail", () => {
     provider.settle(`cs_${begun.id}`, "completed");
     expect(await webhook("checkout.session.completed", "checkout_session", `cs_${begun.id}`)).toMatchObject({ status: "processed" });
     expect(await metric('flag_refusals_total{flag="deposits"}')).toBe(1);
+    expect(await metric('deposits_total{outcome="started"}')).toBe(1);
+    expect(await metric('deposits_total{outcome="paid"}')).toBe(1);
+    expect(await metric('credits_moved_total{direction="in"}')).toBe(500);
 
     await mounted.swap({ "flags.json": flagsFile() });
     await vi.waitFor(async () => expect(await deposit("while-off")).toMatchObject({ status: "pending" }), PATIENT);
