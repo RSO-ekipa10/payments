@@ -1,5 +1,6 @@
-# The runtime keys (ADR-037) as runtime.json. The Deployment mounts it as a directory and the service watches it, so a
-# change reaches running Pods without a restart; that is why the Pods' config checksum leaves this ConfigMap out.
+# What changes while the Pods run: the runtime keys (ADR-037) and the feature flags (ADR-073). The Deployment mounts it as
+# a directory and the service watches both files, so a change needs no restart; that is why the Pods' config checksum
+# leaves this ConfigMap out.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,3 +10,5 @@ metadata:
 data:
   runtime.json: |
     {{- toPrettyJson .Values.runtime | nindent 4 }}
+  flags.json: |
+    {{- dict "$schema" "https://flagd.dev/schema/v0/flags.json" "flags" .Values.flags | toPrettyJson | nindent 4 }}

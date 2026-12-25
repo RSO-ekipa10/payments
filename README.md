@@ -39,7 +39,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
   answers it again, and another try needs a new key. Any other repeat answers `202` while the saga runs and `200` once
   it has ended.
-- Both answer `503` with `Retry-After` while new ones are paused by their feature flag: `deposits_paused` or
+- Both answer `503` with `Retry-After` while new ones are paused by their feature flag (below): `deposits_paused` or
   `withdrawals_paused`. Nothing is stored and nobody is called, so the same key works once the flag is on again. A
   repeat of a request that got through before is answered as always, and what has begun goes on: webhooks, jobs, payouts
   and refunds.
@@ -204,7 +204,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 |---|---|
 | `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
 | `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
-| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the runtime file's watcher, the metrics module, in-memory stores and fakes |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the watcher of the mounted files, the feature flags, the metrics, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
@@ -250,8 +250,8 @@ then keeps data in memory and logs events.
 | `OUTGOING_CIRCUIT_OPEN_MS` | no | How long an open circuit refuses every call (10000; 100 to 600000) |
 | `DEPOSIT_SUCCESS_URL`, `DEPOSIT_CANCEL_URL` | no | Where the payment page sends the buyer back (the web app's pages); a local run defaults to the web app's dev server on port 5173 |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
-| `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037); the chart sets it. Unset, no file is watched |
-| `RUNTIME_CONFIG_POLL_MS` | no | How often the runtime file is read besides the watch (10000; 1000 to 3600000) |
+| `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037) and `flags.json` (see "Feature flags"); the chart sets it. Unset, no file is watched |
+| `RUNTIME_CONFIG_POLL_MS` | no | How often the two files are read besides the watch (10000; 1000 to 3600000) |
 | `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.forcePayoutFailure` of the chart, never an environment variable |
 | `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
 | `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
@@ -261,13 +261,49 @@ then keeps data in memory and logs events.
 
 In the cluster the Secret `payments-env` holds `DATABASE_URL`, `PROVIDER_API_KEY`, `WEBHOOK_SECRET` and
 `KEYCLOAK_CLIENT_SECRET`; the other settings are in the chart's ConfigMap, and the runtime keys (`LOG_LEVEL`,
-`FORCE_PAYOUT_FAILURE`) in `runtime.json` of a second ConfigMap that is mounted as a directory and watched, so they
-change without a restart. Their order is defaults, then the file, then the environment.
+`FORCE_PAYOUT_FAILURE`) in `runtime.json` of a second ConfigMap, with the feature flags beside them in `flags.json`. It is
+mounted as a directory and watched, so both change without a restart. For the runtime keys the order is defaults, then
+the file, then the environment.
 
 `AUTH_ISSUER`, `DEPOSIT_SUCCESS_URL` and `DEPOSIT_CANCEL_URL` in `helm/values-prod.yaml` are empty on purpose: their
 values (`https://<public host>/realms/chance`, `https://<public host>/deposits/success` and `.../deposits/cancelled`)
 come from the pipeline's public host. A version without them stops at start with "... is required" instead of
 answering every token with 401 or sending buyers back to localhost.
+
+## Feature flags
+
+| Flag | Off means | Default |
+|---|---|---|
+| `deposits` | A new deposit is refused with `503` `deposits_paused` | on |
+| `withdrawals` | A new withdrawal is refused with `503` `withdrawals_paused` | on |
+
+Both are switches for operations: they stop what misbehaves without going back to an older version. The use cases ask one
+port, "is this on for this user in this organization?", with both from the verified token. Behind it is
+[OpenFeature](https://openfeature.dev) with a file in [flagd's format](https://flagd.dev/reference/flag-definitions/),
+read and decided inside the process (ADR-073), so no request depends on another service.
+
+**Switching one off.** The file is the chart's value `flags`. The repository `deployments` overrides it, as values or as
+Helm parameters, and the Pods keep running:
+
+| | As values | As parameters (texts, like `--set-string`) |
+|---|---|---|
+| For everybody | `flags: { deposits: { defaultVariant: "off" } }` | `flags.deposits.defaultVariant` = `off` |
+| For one organization | `flags: { deposits: { targeting: { if: [{ in: [{ var: tenant }, ["<its id>"]] }, "off"] } } }` | `flags.deposits.targeting.if[0].in[0].var` = `tenant`<br>`flags.deposits.targeting.if[0].in[1][0]` = `<its id>`<br>`flags.deposits.targeting.if[1]` = `off` |
+
+More organizations go into the same list. Taking the lines out again switches the flag on. `"off"` needs its quotes: YAML
+reads it as `false` without them, and the chart refuses that, like any flag, variant, rule or id it does not know.
+
+- **When it counts:** Kubernetes brings a changed ConfigMap into the Pod within about a minute; the service reads the file
+  at once, or after `RUNTIME_CONFIG_POLL_MS` when the watch misses the change. One log line per flag says what it was and
+  what it is now (`A feature flag changed`), and `flag_refusals_total` counts what it refuses.
+- **When the file is broken, missing or lacks a flag,** the last valid one stays, with one line in the log. A service that
+  starts without a valid file takes the defaults above.
+- **Every flag has** a `kind` (`ops`, `release`, `experiment` or `permission`) and an `owner`, and a release or experiment
+  flag also `expires`, the day by which it is gone from the code. `helm template` refuses one without them.
+- **A new flag** is a line in `src/usecases/flags.ts`, the question in its use case, and its definition in
+  `helm/values.yaml` and `helm/values.schema.json`; tests hold the three together.
+
+`state: DISABLED` is flagd's word for "the default in the code", so it would switch a flag on; the chart refuses it.
 
 ## Metrics
 
