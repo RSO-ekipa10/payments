@@ -166,7 +166,7 @@ export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
  * The web application with real JWT verification against a local key. It records metrics only when given `metrics`, and
  * takes the default number of requests at a time unless given `load`; it never refuses one for a lagging event loop.
  */
-export async function createHarness(options: { probes?: boolean } & Pick<WebDeps, "metrics" | "load"> = {}) {
+export async function createHarness(options: { probes?: boolean; logLevel?: string } & Pick<WebDeps, "metrics" | "load"> = {}) {
   const core = createCore();
   await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
@@ -187,7 +187,7 @@ export async function createHarness(options: { probes?: boolean } & Pick<WebDeps
   });
   const auth: AuthOptions = { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" };
   const app = buildApp({
-    logger: createLogger("info", "test", sink),
+    logger: createLogger(options.logLevel ?? "info", "test", sink),
     auth,
     health: { ping: () => core.store.ping(), isDraining: () => draining },
     useCases: createUseCases(core.deps),
