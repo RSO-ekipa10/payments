@@ -23,6 +23,8 @@ const CHANNEL_OPTIONS: ChannelOptions = {
   "grpc.initial_reconnect_backoff_ms": 250,
   "grpc.max_reconnect_backoff_ms": 2000,
   "grpc.dns_min_time_between_resolutions_ms": 2000,
+  // Else a new channel would share the connection attempt of the one it replaces, and its pause.
+  "grpc.use_local_subchannel_pool": 1,
   // A machine that is gone closes no connection; only a ping without an answer tells. None is sent while no call is under
   // way. The answer has less time than an attempt (3 s), so the next attempt finds a new connection.
   "grpc.keepalive_time_ms": 10_000,
@@ -78,6 +80,9 @@ class UnexpectedGrpcStatus extends FailedCall {
     this.problem = problem;
   }
 }
+
+/** The library's own statuses for a call that found no connection, or lost it. Trading's answers name a problem. */
+const lostConnection = ({ status: code, problem }: UnexpectedGrpcStatus): boolean => problem === null && (code === status.UNAVAILABLE || code === status.DEADLINE_EXCEEDED);
 
 const refusesToken = (error: unknown): boolean => error instanceof UnexpectedGrpcStatus && error.status === status.UNAUTHENTICATED;
 
@@ -138,8 +143,9 @@ export class TradingGrpcClient implements Trading {
     return new Promise((resolve, reject) => {
       client.makeUnaryRequest(path, requestSerialize, responseDeserialize, message, metadata, options, (error, reply) => {
         if (error === null) return resolve(reply);
-        this.replaceUnconnected(client);
-        reject(new UnexpectedGrpcStatus(error));
+        const failure = new UnexpectedGrpcStatus(error);
+        if (lostConnection(failure)) this.replaceUnconnected(client);
+        reject(failure);
       });
     });
   }
@@ -154,8 +160,8 @@ export class TradingGrpcClient implements Trading {
     const state = client.getChannel().getConnectivityState(false);
     if (client !== this.client || state === connectivityState.READY || state === connectivityState.SHUTDOWN) return;
     this.client = this.connect();
-    // Closed before the new one connects: the two would share the old connection attempt and its pause.
-    client.close();
+    // Closing fails the calls that still wait for a connection there, and one may come. None of them outlives its deadline.
+    setTimeout(() => client.close(), this.timeoutMs).unref();
   }
 }
 
