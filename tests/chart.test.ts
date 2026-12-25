@@ -114,7 +114,7 @@ describe("the debit at trading", () => {
     // The Service trading has one address for all Pods, which gRPC would connect to once.
     expect(values.env).toMatchObject({
       TRADING_DEBIT_TRANSPORT: "grpc",
-      TRADING_GRPC_URL: "dns:///trading-grpc.prod.svc.cluster.local:8082",
+      TRADING_GRPC_URL: "dns:///trading-grpc:8082",
       TRADING_BASE_URL: "http://trading:8081",
     });
   });

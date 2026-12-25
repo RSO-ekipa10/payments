@@ -234,7 +234,7 @@ then keeps data in memory and logs events.
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |
 | `WEBHOOK_SECRET` | yes | The secret the provider signs its webhooks with |
 | `TRADING_DEBIT_TRANSPORT` | no | How the debit reaches trading: `grpc` (the default) or `rest`. Each has its own address, and both may be set |
-| `TRADING_GRPC_URL` | no | Trading's gRPC port, as `host:port` or `dns:///host:port`; needed for `grpc`. The chart uses `dns:///trading-grpc.prod.svc.cluster.local:8082`; in another namespace than `prod` the name is another too |
+| `TRADING_GRPC_URL` | no | Trading's gRPC port, as `host:port` or `dns:///host:port`; needed for `grpc`. The chart uses `dns:///trading-grpc:8082`, trading's headless Service in the namespace of this release |
 | `TRADING_BASE_URL` | no | Trading's base URL for the debit over REST; the chart uses `http://trading:8081`, trading's internal port; needed for `rest`. The address in use is set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |

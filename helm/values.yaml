@@ -52,7 +52,7 @@ env:
   # a headless Service: it stands for every ready Pod of trading, and the client uses them in turn. Through the Service
   # trading, its one long connection would keep every debit on one Pod.
   TRADING_DEBIT_TRANSPORT: grpc
-  TRADING_GRPC_URL: dns:///trading-grpc.prod.svc.cluster.local:8082
+  TRADING_GRPC_URL: dns:///trading-grpc:8082
   TRADING_BASE_URL: http://trading:8081
   # The realm's token endpoint for the service token the debit needs.
   KEYCLOAK_TOKEN_URL: http://identity:8080/realms/chance/protocol/openid-connect/token
