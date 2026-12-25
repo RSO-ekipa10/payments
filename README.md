@@ -157,7 +157,10 @@ The policy above is the same for both, down to the token and the outcomes (`debi
 - **Deadline:** `TRADING_TIMEOUT_MS` per attempt. Trading learns it with the call and starts no debit after it.
 - **Amount:** checked again before the call, since the message's `int32` would turn 10.5 into 10 without an error.
 - **Attempts:** only those of the policy; the library's own retries are off.
-- **Connections:** one to each address the name has, used in turn (`round_robin`).
+- **Connections:** one to each address the name has, used in turn (`round_robin`). In the cluster the name is trading's
+  headless Service `trading-grpc`, so that is one to every ready Pod. Through the Service `trading` a client would have a
+  single connection, and all its debits would go to one Pod, however many there are. Trading ends a connection after
+  about five minutes; the client then looks the name up again and finds Pods that were added.
 - **After an outage** the library would wait up to two minutes before it connects again. Here a call that failed without a
   connection leaves a new channel to the next one, which looks the name up and connects at once, also when trading has
   moved. So the first debit after trading's return works, or the first that the circuit lets through, up to 10 s later.
@@ -231,7 +234,7 @@ then keeps data in memory and logs events.
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |
 | `WEBHOOK_SECRET` | yes | The secret the provider signs its webhooks with |
 | `TRADING_DEBIT_TRANSPORT` | no | How the debit reaches trading: `grpc` (the default) or `rest`. Each has its own address, and both may be set |
-| `TRADING_GRPC_URL` | no | Trading's gRPC port, as `host:port` or `dns:///host:port`; needed for `grpc` |
+| `TRADING_GRPC_URL` | no | Trading's gRPC port, as `host:port` or `dns:///host:port`; needed for `grpc`. The chart uses `dns:///trading-grpc.prod.svc.cluster.local:8082`; in another namespace than `prod` the name is another too |
 | `TRADING_BASE_URL` | no | Trading's base URL for the debit over REST; the chart uses `http://trading:8081`, trading's internal port; needed for `rest`. The address in use is set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |

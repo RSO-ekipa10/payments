@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { loadConfig } from "../src/config.js";
 
-// What the chart's files say about the metrics port. A chart without the scrape annotations, the port name or the
+// What the chart's files say about the metrics port and the settings. A chart without the scrape annotations, the port name or the
 // NetworkPolicy rule still lints and renders, and Prometheus then scrapes nothing without a word.
 
 const chart = (path: string): string => readFileSync(new URL(`../helm/${path}`, import.meta.url), "utf8");
@@ -21,6 +22,7 @@ interface Schema {
   minimum?: number;
   maximum?: number;
   pattern?: string;
+  enum?: string[];
   propertyNames?: { not?: { pattern?: string; enum?: string[] } };
   properties?: Record<string, Schema>;
 }
@@ -103,6 +105,33 @@ describe("the limits of the service", () => {
     for (const [name, fallback] of names) {
       expect(values.env[name], `${name} in the chart`).toBe(fallback);
       expect(read("README.md"), `${name} in the README`).toContain(`\`${name}\``);
+    }
+  });
+});
+
+describe("the debit at trading", () => {
+  it("goes over gRPC to every Pod of trading, with the REST address at hand for the switch back", () => {
+    // The Service trading has one address for all Pods, which gRPC would connect to once.
+    expect(values.env).toMatchObject({
+      TRADING_DEBIT_TRANSPORT: "grpc",
+      TRADING_GRPC_URL: "dns:///trading-grpc.prod.svc.cluster.local:8082",
+      TRADING_BASE_URL: "http://trading:8081",
+    });
+  });
+
+  it("takes only the transports and addresses the service starts with", () => {
+    expect(property("env", "TRADING_DEBIT_TRANSPORT").enum).toEqual(["grpc", "rest"]);
+
+    const pattern = new RegExp(property("env", "TRADING_GRPC_URL").pattern ?? "$^");
+    const secrets = { DATABASE_URL: "postgres://db/payments", PROVIDER_API_KEY: "key", WEBHOOK_SECRET: "secret", KEYCLOAK_CLIENT_SECRET: "secret" };
+    const start = (address: string) => () => loadConfig({ ...values.env, ...secrets, TRADING_GRPC_URL: address });
+    for (const address of [values.env["TRADING_GRPC_URL"] ?? "", "trading:8082"]) {
+      expect(pattern.test(address), address).toBe(true);
+      expect(start(address), address).not.toThrow();
+    }
+    for (const address of ["http://trading:8082", "dns://trading:8082", "trading", ""]) {
+      expect(pattern.test(address), address).toBe(false);
+      expect(start(address), address).toThrow("TRADING_GRPC_URL");
     }
   });
 });

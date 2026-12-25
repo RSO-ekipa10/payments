@@ -116,6 +116,20 @@
           ]
         }
       },
+      "properties": {
+        "TRADING_DEBIT_TRANSPORT": {
+          "type": "string",
+          "enum": [
+            "grpc",
+            "rest"
+          ]
+        },
+        "TRADING_GRPC_URL": {
+          "type": "string",
+          "description": "host:port or dns:///host:port; the service refuses anything else at start.",
+          "pattern": "^(dns:///)?[A-Za-z0-9._-]+:[0-9]{1,5}$"
+        }
+      },
       "additionalProperties": {
         "type": "string"
       }
