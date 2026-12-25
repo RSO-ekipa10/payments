@@ -1,5 +1,7 @@
 import dns from "node:dns";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
+import type { Socket } from "node:net";
+import { Client } from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TradingGrpcClient } from "../../src/adapters/trading/trading-grpc-client.js";
 import type { TradingGrpcClientSettings } from "../../src/adapters/trading/trading-grpc-client.js";
@@ -136,6 +138,40 @@ describe("the connection of the TradingGrpcClient", () => {
     answer.hosts = ["127.0.0.1"];
     await pass(SECOND);
     expect(await ended(client.debit(debit))).toEqual({ kind: "debited" });
+  });
+
+  it("leaves a debit that waits for the connection alone when another one gives up", async () => {
+    const waiting: Socket[] = [];
+    const gate = createServer((socket) => void waiting.push(socket));
+    await new Promise<void>((resolve) => gate.listen(server.port, "127.0.0.2", resolve));
+    cleanups.push(() => gate.close(), () => waiting.forEach((socket) => socket.destroy()));
+    const client = clientOf(`127.0.0.2:${server.port}`, BARE);
+
+    const first = client.debit(another);
+    await pass(2 * SECOND);
+    const second = client.debit(debit);
+    expect((await ended(first)).kind).toBe("unknown");
+    // The connection both have waited for comes at last. The clock stands still until the debit is through: its second
+    // left would be over before a busy machine has done the handshake.
+    for (const socket of waiting) socket.pipe(connect(server.port, "127.0.0.1")).pipe(socket);
+    while (server.received.length === 0) await new Promise((resolve) => realTimeout(resolve, 1));
+    expect(await ended(second)).toEqual({ kind: "debited" });
+  });
+
+  it("stays after an answer of trading itself, also while trading ends it", async () => {
+    const closed = vi.spyOn(Client.prototype, "close");
+    const client = clientOf(`127.0.0.1:${server.port}`, BARE);
+    let answer = (): void => undefined;
+    server.beforeAnswer = () => new Promise<void>((resolve) => (answer = resolve));
+    const refused = client.debit({ ...debit, amount: 5000 });
+    await pass(SECOND);
+    server.drain();
+    await pass(500);
+    answer();
+
+    expect(await ended(refused)).toEqual({ kind: "insufficient" });
+    await pass(5 * SECOND);
+    expect(closed).not.toHaveBeenCalled();
   });
 
   it("spreads the debits over all addresses of the name, also after one was gone for long", async () => {

@@ -64,6 +64,11 @@ export class GrpcTrading {
     this.server = server;
   }
 
+  /** Tells the clients to go elsewhere, as trading does with every connection after a while; calls under way go on. */
+  drain(): void {
+    this.server?.tryShutdown(() => undefined);
+  }
+
   /** Cuts every connection. */
   stop(): void {
     this.server?.forceShutdown();
