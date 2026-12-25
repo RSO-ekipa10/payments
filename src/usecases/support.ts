@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { natsSubject } from "../domain/events.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { PaymentProviderRejected, PaymentProviderUnavailable, Unavailable, ValidationFailed } from "./errors.js";
-import type { Caller, IdGenerator, Logger, OutboxMessage } from "./ports.js";
+import { Paused, PaymentProviderRejected, PaymentProviderUnavailable, Unavailable, ValidationFailed } from "./errors.js";
+import type { FlagName } from "./flags.js";
+import type { Caller, IdGenerator, Logger, MoneyCounters, OutboxMessage } from "./ports.js";
 
 /** The longest user id (the identity provider's subject) a path or an event may name. */
 export const USER_ID_MAX_LENGTH = 255;
@@ -19,6 +20,12 @@ export function checkIdempotencyKey(key: unknown): asserts key is string {
   if (typeof key === "string" && IDEMPOTENCY_KEY_PATTERN.test(key)) return;
   const message = key === undefined ? "is required" : "must be 1 to 255 characters of A-Z a-z 0-9 . _ : -";
   throw new ValidationFailed([{ field: "Idempotency-Key", message }]);
+}
+
+/** Refuses a new deposit or withdrawal, and counts that. */
+export function refusePaused(deps: { counters: MoneyCounters }, flag: FlagName): never {
+  deps.counters.refused(flag);
+  throw new Paused(flag);
 }
 
 /** A digest of what was asked for: the same key with another digest is a conflict. */

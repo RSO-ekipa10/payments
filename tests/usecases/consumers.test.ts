@@ -5,7 +5,7 @@ import { TenantNotReady, UnprocessableEvent } from "../../src/usecases/errors.js
 import { sendPayouts } from "../../src/usecases/jobs.js";
 import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, tenantCaller } from "../support/harness.js";
-import { setupSaga } from "../support/saga.js";
+import { refunded, setupSaga } from "../support/saga.js";
 import type { Saga } from "../support/saga.js";
 
 const NEW_TENANT = "018f3c1e-7a00-7000-8000-0000000000cc";
@@ -78,19 +78,6 @@ describe("WithdrawalRefunded", () => {
     await sendPayouts(saga.deps, 20);
     return withdrawal;
   }
-
-  const refunded = (withdrawalId: string, fields: Partial<ReceivedEvent> = {}): ReceivedEvent => ({
-    id: "evt-refund-1",
-    type: "si.chance.trading.WithdrawalRefunded.v1",
-    source: "/chance/trading",
-    subject: `withdrawal/${withdrawalId}`,
-    time: "2026-11-01T10:00:05.000Z",
-    tenantId: TENANT_A,
-    correlationId: "corr-9",
-    causationId: "evt-failed",
-    data: { withdrawalId, userId: "user-1", amount: 400 },
-    ...fields,
-  });
 
   it("ends the saga: the failed withdrawal is refunded, its reason stays, and the event is in the inbox", async () => {
     const saga = await setupSaga();

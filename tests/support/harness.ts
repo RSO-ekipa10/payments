@@ -8,7 +8,8 @@ import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { webhookSignature } from "../../src/domain/webhook-signature.js";
 import { createLogger } from "../../src/logger.js";
 import { createUseCases } from "../../src/usecases/application.js";
-import type { Caller, Clock, IdGenerator, Logger, PaymentsDeps, RuntimeSettings } from "../../src/usecases/ports.js";
+import type { FlagName } from "../../src/usecases/flags.js";
+import type { Caller, Clock, FeatureFlags, FlagSubject, IdGenerator, Logger, MoneyCounters, PaymentsDeps, RuntimeSettings } from "../../src/usecases/ports.js";
 import type { TenantCaller } from "../../src/usecases/support.js";
 import { parseAmount } from "../../src/domain/amount.js";
 import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
@@ -71,6 +72,28 @@ export class TestSettings implements RuntimeSettings {
   }
 }
 
+/** The feature flags, on until a test turns one off, for everybody or for one organization. */
+export class TestFlags implements FeatureFlags {
+  private readonly off = new Set<string>();
+
+  turn(flag: FlagName, state: "on" | "off", tenantId = "everybody"): void {
+    if (state === "off") this.off.add(`${flag} ${tenantId}`);
+    else this.off.delete(`${flag} ${tenantId}`);
+  }
+
+  isOn(flag: FlagName, { tenantId }: FlagSubject): Promise<boolean> {
+    return Promise.resolve(!this.off.has(`${flag} everybody`) && !this.off.has(`${flag} ${tenantId}`));
+  }
+}
+
+/** Keeps what was counted, in order. */
+export class RecordingCounters implements MoneyCounters {
+  readonly counted: string[] = [];
+  refused(flag: FlagName): void {
+    this.counted.push(`${flag} refused`);
+  }
+}
+
 export const WEBHOOK_SECRET = "webhook-secret-of-the-tests";
 
 export const CHECKOUT = { successUrl: "https://chance.example/deposits/success", cancelUrl: "https://chance.example/deposits/cancelled" };
@@ -84,10 +107,12 @@ export function createCore() {
   const provider = new FakePaymentProvider({ now: () => clock.now() });
   const trading = new FakeTrading();
   const settings = new TestSettings();
-  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, checkout: CHECKOUT };
+  const flags = new TestFlags();
+  const counters = new RecordingCounters();
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, checkout: CHECKOUT };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
-  return { store, clock, ids, logger, provider, trading, settings, deps, publisher };
+  return { store, clock, ids, logger, provider, trading, settings, flags, counters, deps, publisher };
 }
 
 /** Gives the tenants their schema, as their TenantCreated would. */

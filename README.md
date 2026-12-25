@@ -39,6 +39,10 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
   answers it again, and another try needs a new key. Any other repeat answers `202` while the saga runs and `200` once
   it has ended.
+- Both answer `503` with `Retry-After` while new ones are paused by their feature flag: `deposits_paused` or
+  `withdrawals_paused`. Nothing is stored and nobody is called, so the same key works once the flag is on again. A
+  repeat of a request that got through before is answered as always, and what has begun goes on: webhooks, jobs, payouts
+  and refunds.
 - Errors are RFC 9457 problems whose `code` names the problem. What the HTTP layer refuses by itself has codes of its
   own: `413` `payload_too_large` (a body over 16 KiB), `415` `unsupported_media_type` (a body of a media type the
   service does not read, a form for example) and `414` `uri_too_long` (an id over 100 characters).
@@ -279,6 +283,7 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
 | `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
+| `flag_refusals_total` | counter, of this service alone | `flag`: `deposits` or `withdrawals`, the one that was off |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
   The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts before the API does

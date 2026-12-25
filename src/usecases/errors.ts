@@ -1,4 +1,5 @@
 import { DomainError } from "../domain/errors.js";
+import type { FlagName } from "./flags.js";
 
 // Errors of the use cases, free of any transport. Only src/web turns them into HTTP status codes.
 export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unavailable";
@@ -63,6 +64,16 @@ export class Unavailable extends UseCaseError {
 export class TenantNotReady extends Unavailable {
   constructor(readonly tenantId: string) {
     super("tenant_not_ready", "The tenant is not ready yet, try again shortly", TENANT_NOT_READY_RETRY_SECONDS);
+  }
+}
+
+/** What a paused deposit or withdrawal asks the caller to wait: someone switched it off, so nobody knows the end. */
+export const PAUSED_RETRY_AFTER_SECONDS = 300;
+
+/** The flag is off: a new one is refused before anything is stored or anybody is called. Its key stays unused. */
+export class Paused extends Unavailable {
+  constructor(readonly flag: FlagName) {
+    super(`${flag}_paused`, `New ${flag} are paused for now; try again later`, PAUSED_RETRY_AFTER_SECONDS);
   }
 }
 

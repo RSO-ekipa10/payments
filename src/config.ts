@@ -6,8 +6,9 @@
 import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { isUuid } from "./domain/ids.js";
 
-/** The file in RUNTIME_CONFIG_DIR that holds the runtime keys. */
+/** The files in RUNTIME_CONFIG_DIR: the runtime keys, and the feature flags (ADR-073) in flagd's format. */
 export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
+export const FLAGS_FILE_NAME = "flags.json";
 
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
@@ -79,9 +80,9 @@ export interface Config {
   forcePayoutFailure: boolean;
   /** The runtime keys the environment set: they win over the watched file. */
   runtimeKeysFromEnv: ("forcePayoutFailure" | "logLevel")[];
-  /** The mounted directory of runtime.json; null: no file is watched and the startup values stay. */
+  /** The mounted directory of runtime.json and flags.json; null: no file is watched, and startup values and defaults stay. */
   runtimeConfigDir: string | null;
-  /** The file is also read this often, since a ConfigMap update swaps a link that a watch can miss. */
+  /** The two files are also read this often, since a ConfigMap update swaps a link that a watch can miss. */
   runtimeConfigPollMs: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;

@@ -257,6 +257,12 @@ export interface FeatureFlags {
   isOn(flag: FlagName, subject: FlagSubject): Promise<boolean>;
 }
 
+/** What happened to deposits and withdrawals, counted where it is decided. */
+export interface MoneyCounters {
+  /** A new one was refused because its flag is off. */
+  refused(flag: FlagName): void;
+}
+
 export interface Logger {
   info(fields: object, message?: string): void;
   warn(fields: object, message?: string): void;
@@ -281,5 +287,7 @@ export interface PaymentsDeps extends UseCaseDeps {
   provider: PaymentProvider;
   trading: Trading;
   settings: RuntimeSettings;
+  flags: FeatureFlags;
+  counters: MoneyCounters;
   checkout: CheckoutUrls;
 }

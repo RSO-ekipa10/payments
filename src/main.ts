@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type pg from "pg";
 import { RuntimeConfig } from "./adapters/config/runtime-config.js";
+import { startFeatureFlags } from "./adapters/flags/feature-flags.js";
 import { JobRunner } from "./adapters/jobs/job-runner.js";
 import { ClientCredentialsToken } from "./adapters/keycloak/client-credentials-token.js";
 import { FakePaymentProvider } from "./adapters/memory/fake-provider.js";
@@ -8,6 +9,7 @@ import { FakeTrading } from "./adapters/memory/fake-trading.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { createMoneyCounters } from "./adapters/metrics/money-counters.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
@@ -19,12 +21,13 @@ import { TradingClient } from "./adapters/trading/trading-client.js";
 import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
-import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
+import { ConfigError, FLAGS_FILE_NAME, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { createUseCases } from "./usecases/application.js";
 import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "./usecases/consumers.js";
+import { FLAG_DEFAULTS } from "./usecases/flags.js";
 import type { EventPublisher, Logger, PaymentProvider, PaymentsDeps, Store, Trading } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 import { tenantOfRequest } from "./web/auth.js";
@@ -70,11 +73,13 @@ async function main(): Promise<void> {
   const logger = createLogger(config.logLevel);
   logger.info({ appEnv: config.appEnv }, "Starting payments");
 
-  // The runtime keys (ADR-037) of the mounted file; the log level applies at once, the force-payout-failure flag is
-  // read through `runtimeConfig` by the code that sends payouts.
+  // Two files of one mounted directory change while the service runs: the runtime keys (ADR-037), of which the log level
+  // applies at once and force-payout-failure is asked by the code that sends payouts, and the feature flags (ADR-073).
+  const { runtimeConfigDir, runtimeConfigPollMs: pollMs } = config;
+  const mounted = (file: string): string | null => (runtimeConfigDir === null ? null : join(runtimeConfigDir, file));
   const runtimeConfig = new RuntimeConfig({
-    path: config.runtimeConfigDir === null ? null : join(config.runtimeConfigDir, RUNTIME_CONFIG_FILE_NAME),
-    pollMs: config.runtimeConfigPollMs,
+    path: mounted(RUNTIME_CONFIG_FILE_NAME),
+    pollMs,
     startup: { forcePayoutFailure: config.forcePayoutFailure, logLevel: config.logLevel },
     fromEnv: config.runtimeKeysFromEnv,
     validLogLevels: LOG_LEVELS,
@@ -84,6 +89,7 @@ async function main(): Promise<void> {
     },
   });
   await runtimeConfig.start();
+  const flags = await startFeatureFlags({ path: mounted(FLAGS_FILE_NAME), pollMs, logger, defaults: FLAG_DEFAULTS });
 
   // Adapters. Without a database (local only) everything stays in memory.
   let store: Store;
@@ -126,7 +132,11 @@ async function main(): Promise<void> {
     trading = new FakeTrading();
   }
 
-  const deps: PaymentsDeps = { store, clock: systemClock, ids: randomIds, logger, provider, trading, settings: runtimeConfig, checkout: config.checkout };
+  // The pool's gauges come with a database; the memory store has no pool to report.
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
+  const counters = createMoneyCounters(metrics.registry);
+
+  const deps: PaymentsDeps = { store, clock: systemClock, ids: randomIds, logger, provider, trading, settings: runtimeConfig, flags, counters, checkout: config.checkout };
   const useCases = createUseCases(deps);
 
   // Local only: there is no broker to deliver their TenantCreated.
@@ -175,9 +185,6 @@ async function main(): Promise<void> {
   // True from the first SIGTERM on; the readiness probe reads it.
   let shuttingDown = false;
 
-  // The pool's gauges come with a database; the memory store has no pool to report.
-  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
-
   const app = buildApp({
     logger,
     metrics,
@@ -223,6 +230,7 @@ async function main(): Promise<void> {
         // Only now: the job may have been in the middle of a debit.
         closeTrading();
         runtimeConfig.stop();
+        await flags.stop();
         await consumer?.stop();
       },
       closeEvents: async () => {

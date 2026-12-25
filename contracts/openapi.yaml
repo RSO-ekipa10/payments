@@ -27,6 +27,9 @@ info:
       status with `bad_request`.
     - A tenant whose schema does not exist yet (its TenantCreated has not been processed) answers `503`
       `tenant_not_ready` with `Retry-After`.
+    - New deposits and new withdrawals can each be paused, for everybody or for one organization: `503` `deposits_paused`
+      or `withdrawals_paused` with `Retry-After`. Those that exist go on, can be read, and answer a repeat of their
+      request as always.
     - The gateway routes the prefixes `/v1/deposits`, `/v1/withdrawals` and `/v1/webhooks/payment-provider`; it does not
       route the health paths.
 servers:
@@ -656,12 +659,14 @@ components:
       description: |
         Try again after `Retry-After`. Codes: `tenant_not_ready` (the tenant's schema does not exist yet),
         `provider_unavailable` (the payment provider is down, too slow or has too many of our calls already),
-        `trading_unavailable` (nothing could be sent to trading; the withdrawal was rejected), `identity_provider_unavailable` (the token's
-        signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine, a wrong one
-        is a `401`), `database_unavailable` (the service's database is out of reach or too busy; a deposit or withdrawal may
-        have been stored all the same, so repeat a `POST` with the same `Idempotency-Key`), `overloaded` (too many
-        requests in progress; this one was refused before anything happened), `deposit_busy` and `withdrawal_busy`
-        (another request with the same `Idempotency-Key` is still running).
+        `trading_unavailable` (nothing could be sent to trading; the withdrawal was rejected),
+        `identity_provider_unavailable` (the token's signing key is not at hand and the identity provider's keys cannot be
+        fetched; the token may be fine, a wrong one is a `401`), `database_unavailable` (the service's database is out of
+        reach or too busy; a deposit or withdrawal may have been stored all the same, so repeat a `POST` with the same
+        `Idempotency-Key`), `overloaded` (too many requests in progress; this one was refused before anything happened),
+        `deposits_paused` and `withdrawals_paused` (new ones are switched off, for everybody or for the caller's
+        organization; nothing was stored, and the same `Idempotency-Key` works once they are on again), `deposit_busy` and
+        `withdrawal_busy` (another request with the same `Idempotency-Key` is still running).
       headers:
         Retry-After:
           description: Seconds to wait before the request is repeated
@@ -725,6 +730,22 @@ components:
                 detail: The service has too many requests in progress; try again shortly
                 instance: /v1/deposits
                 code: overloaded
+            deposits_paused:
+              value:
+                type: urn:chance:problem:deposits-paused
+                title: Service Unavailable
+                status: 503
+                detail: New deposits are paused for now; try again later
+                instance: /v1/deposits
+                code: deposits_paused
+            withdrawals_paused:
+              value:
+                type: urn:chance:problem:withdrawals-paused
+                title: Service Unavailable
+                status: 503
+                detail: New withdrawals are paused for now; try again later
+                instance: /v1/withdrawals
+                code: withdrawals_paused
             deposit_busy:
               value:
                 type: urn:chance:problem:deposit-busy
