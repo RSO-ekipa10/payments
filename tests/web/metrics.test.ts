@@ -13,7 +13,7 @@ let metrics: Metrics;
 let h: Awaited<ReturnType<typeof createHarness>>;
 
 beforeAll(async () => {
-  metrics = createMetrics({ tenantOf: tenantOfRequest });
+  metrics = createMetrics({ tenantOf: tenantOfRequest, version: "test" });
   h = await createHarness({ metrics });
 });
 afterAll(async () => {

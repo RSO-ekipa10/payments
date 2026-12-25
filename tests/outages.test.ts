@@ -40,7 +40,7 @@ vi.mock("../src/logger.js", async (original) => {
       done();
     },
   });
-  return { createLogger: (level: string) => createLogger(level, keep) };
+  return { createLogger: (level: string, version: string) => createLogger(level, version, keep) };
 });
 
 // A busy machine, not the service, decides how long these take; only a test that hangs gets this far.

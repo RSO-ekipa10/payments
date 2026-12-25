@@ -187,7 +187,7 @@ export async function createHarness(options: { probes?: boolean } & Pick<WebDeps
   });
   const auth: AuthOptions = { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" };
   const app = buildApp({
-    logger: createLogger("info", sink),
+    logger: createLogger("info", "test", sink),
     auth,
     health: { ping: () => core.store.ping(), isDraining: () => draining },
     useCases: createUseCases(core.deps),

@@ -272,7 +272,7 @@ describe("the limits of the pool", () => {
 describe("the pool's gauges", () => {
   it("follow a real pool of one connection: held, waited for, idle again", async () => {
     const single = createPool(container.getConnectionUri(), 1);
-    const { registry } = createMetrics({ tenantOf: () => null, pool: single });
+    const { registry } = createMetrics({ tenantOf: () => null, version: "test", pool: single });
     const gauges = async () => {
       const samples = parseSamples(await registry.metrics());
       const valueOf = (name: string, state?: string) => samples.find((sample) => sample.name === name && sample.labels["state"] === state)?.value;

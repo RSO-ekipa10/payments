@@ -29,6 +29,11 @@ COPY --from=build /app/dist ./dist
 COPY migrations ./migrations
 COPY contracts/external ./contracts/external
 
+# The commit this image is built from; the service calls an empty one "unknown". Down here, since every layer below an
+# ARG is built again when its value changes.
+ARG VERSION=""
+ENV SERVICE_VERSION=$VERSION
+
 # The base image's unprivileged user; the chart enforces a non-root user and a read-only file system as well.
 USER node
 EXPOSE 8080
