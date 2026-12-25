@@ -72,8 +72,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - A deposit whose request never reached the provider gets its session from the job (same Idempotency-Key). If it
   still has none after 30 minutes, it fails with `provider_unavailable`: the buyer never had a link.
 
-**Withdrawal (a saga):** `requested` -> `debited` (`POST /v1/internal/debits` at trading, idempotent by
-withdrawal id) -> `paid_out`.
+**Withdrawal (a saga):** `requested` -> `debited` (at trading, over gRPC or REST, idempotent by withdrawal id) ->
+`paid_out`.
 - `rejected`: trading answered too few credits, or nothing could be sent to it (an open circuit, too many debits under
   way), so nothing was debited.
 - `debited` -> `failed` -> `refunded`: the payout fails, `WithdrawalFailed` asks trading for the credits back, and
@@ -111,6 +111,8 @@ from the outside in:
    `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once; after that two trial calls have to pass.
 4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS` or `TRADING_TIMEOUT_MS`; it ends the request itself.
 
+This names HTTP's answers; the debit at trading usually goes over gRPC, where the same rules hold (below).
+
 The service token for trading comes from the cache or, when it is about to expire, from Keycloak before the attempt. All
 debits share that one request, which has `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's own. So a Keycloak that is
 slow or down never opens trading's circuit, and trading is asked again with the first token there is. Without one the
@@ -134,6 +136,37 @@ from what is stored:
 A debit refused after an attempt that got no answer is another matter: trading may have made it, so the withdrawal stays
 `requested` and the job asks again.
 
+### The debit over gRPC
+
+Payments debits a withdrawal with `chance.trading.v1.Debits/DebitCredits` at `TRADING_GRPC_URL`, plain HTTP/2 inside the
+cluster. The contract is trading's own proto; the copy in [`contracts/external/`](contracts/README.md) is in the image,
+and `src/adapters/trading/trading-grpc-client.ts` loads it at start. `TRADING_DEBIT_TRANSPORT=rest` goes back to
+`POST /v1/internal/debits` at `TRADING_BASE_URL`. Trading keeps one record per withdrawal id for both, so switching in
+the middle of a withdrawal debits nothing twice.
+
+The policy above is the same for both, down to the token and the outcomes (`debit-policy.ts`). In gRPC's terms:
+
+| Trading's answer | What payments makes of it |
+|---|---|
+| `OK`, `DEBITED`, with this withdrawal's id and amount | `debited` |
+| `FAILED_PRECONDITION` with `chance-problem-code: insufficient_credits` | `rejected` |
+| `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, `UNKNOWN` | Another attempt, not sooner than the trailing `retry-after`; counts for the circuit |
+| `UNAUTHENTICATED` | One more attempt with a new token |
+| Anything else, also `OK` for another debit | No final answer: the withdrawal stays `requested` for the job |
+
+- **Deadline:** `TRADING_TIMEOUT_MS` per attempt. Trading learns it with the call and starts no debit after it.
+- **Amount:** checked again before the call, since the message's `int32` would turn 10.5 into 10 without an error.
+- **Attempts:** only those of the policy; the library's own retries are off.
+- **Connections:** one to each address the name has, used in turn (`round_robin`). In the cluster the name is trading's
+  headless Service `trading-grpc`, so that is one to every ready Pod. Through the Service `trading` a client would have a
+  single connection, and all its debits would go to one Pod, however many there are. Trading ends a connection after
+  about five minutes; the client then looks the name up again and finds Pods that were added.
+- **After an outage** the library would wait up to two minutes before it connects again. Here a call that failed without a
+  connection leaves a new channel to the next one, which looks the name up and connects at once, also when trading has
+  moved. So the first debit after trading's return works, or the first that the circuit lets through, up to 10 s later.
+- **A connection whose other end is gone** without a word is found by a ping: every 10 s while calls are under way, with
+  2 s for the answer.
+
 ## Events
 
 The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
@@ -144,9 +177,9 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 | consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
 | consumes | `WithdrawalRefunded`: the failed withdrawal becomes `refunded` | `TRADING`, subject `chance.trading.WithdrawalRefunded.<tenantId>` |
 
-The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) are
-proposals to trading's owner; until trading has them, payments is tested against a fake trading that does exactly
-what they say.
+The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) began as
+proposals to trading's owner, who has built both. The tests here run against a fake trading that does exactly what they
+say.
 
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
@@ -171,7 +204,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
-| `contracts` | OpenAPI, AsyncAPI and the two proposals; contract tests hold the code to them |
+| `contracts` | OpenAPI, AsyncAPI, the two proposals and the copy of trading's proto; contract tests hold the code to them |
 | `helm`, `Dockerfile`, `compose.yaml`, `.github` | Delivery and the local run |
 | `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |
 
@@ -200,7 +233,9 @@ then keeps data in memory and logs events.
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
 | `PROVIDER_API_KEY` | yes | The merchant's key, sent only as `Authorization: Bearer` |
 | `WEBHOOK_SECRET` | yes | The secret the provider signs its webhooks with |
-| `TRADING_BASE_URL` | no | Trading's base URL for the debit; the chart uses `http://trading:8081`, trading's internal port. Set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
+| `TRADING_DEBIT_TRANSPORT` | no | How the debit reaches trading: `grpc` (the default) or `rest`. Each has its own address, and both may be set |
+| `TRADING_GRPC_URL` | no | Trading's gRPC port, as `host:port` or `dns:///host:port`; needed for `grpc`. The chart uses `dns:///trading-grpc.prod.svc.cluster.local:8082`; in another namespace than `prod` the name is another too |
+| `TRADING_BASE_URL` | no | Trading's base URL for the debit over REST; the chart uses `http://trading:8081`, trading's internal port; needed for `rest`. The address in use is set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |
 | `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |

@@ -1,0 +1,65 @@
+// The debit of a withdrawal over gRPC (ADR-023): payments calls trading on port 8082, plain HTTP/2 inside the cluster.
+// It is the same debit as POST /v1/internal/debits (internal.openapi.yaml), with one idempotency store: a withdrawal
+// debited over one transport answers its repeat over the other and is never debited twice.
+//
+// Request metadata
+//   authorization     required, "Bearer <token>": the client-credentials token of the client `payments`, checked as on
+//                     the internal REST port. The tenant comes from tenant_id, never from the token.
+//   x-correlation-id  optional, 1 to 128 letters, digits, ".", "_", ":" or "-"; anything else is replaced by a new id.
+//
+// Always set a deadline (3 seconds is suggested). A call that is over before the debit begins starts nothing. A debit
+// already running is committed even if the caller has gone, and a repeat of the call returns its result.
+//
+// Status codes. "Definitive" means that the withdrawal is decided and the answer is stored under withdrawal_id.
+//
+//   status               chance-problem-code             REST  definitive
+//   OK                                                   200   yes: debited now or by an earlier call
+//   FAILED_PRECONDITION  insufficient_credits            409   yes: too few credits, also after a later deposit
+//   ALREADY_EXISTS       idempotency_key_reused          422   no: the id was used for another user, tenant or amount
+//   INVALID_ARGUMENT     validation_failed               400   no: the message names the field
+//   UNAUTHENTICATED      unauthorized                    401   no: no valid token
+//   PERMISSION_DENIED    forbidden                       403   no: not the client `payments`
+//   UNAVAILABLE          concurrent_update,              503   no: repeat after retry-after seconds
+//                        identity_provider_unavailable
+//   INTERNAL             internal_error                  500   no
+//
+// Every answer of trading has the trailing metadata x-correlation-id, and every error in the table also has
+// chance-problem-code. The gRPC library makes statuses of its own, which have neither of these nor retry-after:
+// UNAVAILABLE when there is no connection or the server is shutting down, DEADLINE_EXCEEDED, CANCELLED, and
+// RESOURCE_EXHAUSTED for a message over 16 KiB. After any answer that is not definitive, repeat the call with the same
+// withdrawal_id, with a backoff of your own where there is no retry-after.
+syntax = "proto3";
+
+package chance.trading.v1;
+
+service Debits {
+  // Takes `amount` credits from the user's balance for one withdrawal, once.
+  rpc DebitCredits(DebitRequest) returns (DebitReply);
+}
+
+// The fields and bounds of DebitRequest in internal.openapi.yaml. An absent field reads as "" or 0 and is refused.
+message DebitRequest {
+  // payments' id of the withdrawal, a UUID; it is the idempotency key.
+  string withdrawal_id = 1;
+  // A UUID, from payments' own record of the withdrawal.
+  string tenant_id = 2;
+  // The token subject of the user: 1 to 255 characters, no control characters, no surrounding spaces.
+  string user_id = 3;
+  // Whole credits (1 credit = 1 EUR cent), 1 to 1 000 000. Check it before the call: a JavaScript client
+  // sends 10.5 as 10 and 4294967396 as 100 without an error, while REST refuses both.
+  int32 amount = 4;
+}
+
+enum DebitStatus {
+  // Never sent.
+  DEBIT_STATUS_UNSPECIFIED = 0;
+  DEBIT_STATUS_DEBITED = 1;
+}
+
+message DebitReply {
+  // In lower case.
+  string withdrawal_id = 1;
+  DebitStatus status = 2;
+  // The credits debited. A repeat must name the same amount, so it is also the amount of the first call.
+  int32 amount = 3;
+}

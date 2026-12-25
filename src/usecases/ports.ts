@@ -210,8 +210,8 @@ export interface PaymentProvider {
   getPayout(id: string): Promise<ProviderPayout | null>;
 }
 
-// Trading's debit (contracts/trading-debit.openapi.yaml, a proposal), idempotent by withdrawal id: payments repeats it
-// until trading answers for good.
+// Trading's debit, over REST (contracts/trading-debit.openapi.yaml) or gRPC (contracts/external/trading-debit.proto),
+// idempotent by withdrawal id: payments repeats it until trading answers for good.
 
 export interface DebitRequest {
   /** Also the debit's idempotency key. */
@@ -226,10 +226,10 @@ export interface DebitRequest {
 /**
  * - debited: the credits are taken, by this call or an earlier one with the same withdrawal id.
  * - insufficient: too few credits; final.
- * - not_sent: refused before anything was sent, since a circuit (trading's, or that of the service token) was open or too
- *   many calls were under way.
- * - unknown: no final answer (timeout, 5xx, no service token or a refused one, an answer the contract does not know). The
- *   call may have reached trading, so the debit is repeated with the same withdrawal id later.
+ * - not_sent: refused before anything was sent, since a circuit (trading's, or that of the service token) was open, too
+ *   many calls were under way, or the request is none trading could take.
+ * - unknown: no final answer (timeout, a failing trading, no service token or a refused one, an answer the contract does
+ *   not know). The call may have reached trading, so the debit is repeated with the same withdrawal id later.
  */
 export type DebitOutcome = { kind: "debited" } | { kind: "insufficient" } | { kind: "not_sent"; reason: string } | { kind: "unknown"; reason: string };
 

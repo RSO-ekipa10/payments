@@ -20,17 +20,19 @@ export interface ProviderConfig {
   webhookSecret: string;
 }
 
+/** How the debit reaches trading. `address` is host:port, or the same after dns:///. */
+export type TradingAddress = { transport: "grpc"; address: string } | { transport: "rest"; baseUrl: string };
+
 /**
- * Trading's debit and the service token it needs: trading's base URL, and the client "payments" at the realm's token
- * endpoint. Null only in a local run, which uses an in-memory trading.
+ * Trading's debit and the service token it needs, from the client "payments" at the realm's token endpoint. Null only in
+ * a local run, which uses an in-memory trading.
  */
-export interface TradingConfig {
-  baseUrl: string;
+export type TradingConfig = TradingAddress & {
   tokenUrl: string;
   clientId: string;
   /** A Secret. */
   clientSecret: string;
-}
+};
 
 /** Where the payment page sends the buyer back. Settings only: a request never chooses them. */
 export interface CheckoutConfig {
@@ -154,6 +156,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     problems.push(`${name} must be a URL starting with ${protocols.map((p) => `${p}//`).join(" or ")}`);
     return null;
   };
+  // The gRPC library would take http://trading:8082 for a host name and fail only at the first call.
+  const grpcAddress = (name: string): string | null => {
+    const value = text(name);
+    if (value === undefined) return null;
+    const port = Number(/^(?:dns:\/\/\/)?[A-Za-z0-9._-]+:(\d{1,5})$/.exec(value)?.[1] ?? 0);
+    if (port >= 1 && port <= 65535) return value;
+    problems.push(`${name} must be host:port or dns:///host:port`);
+    return null;
+  };
 
   const appEnv = text("APP_ENV") ?? "production";
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(appEnv)) problems.push("APP_ENV must be lowercase letters, digits and dashes");
@@ -181,17 +192,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const { PROVIDER_API_KEY: apiKey, WEBHOOK_SECRET: webhookSecret } = providerSecrets;
   const provider = providerUrl !== null && apiKey !== undefined && webhookSecret !== undefined ? { baseUrl: providerUrl, apiKey, webhookSecret } : null;
 
-  // Trading's address and the token for it come as a set too; the client id has a default, the secret has none.
-  const tradingUrl = url("TRADING_BASE_URL", ["http:", "https:"], required("TRADING_BASE_URL", "the base URL of trading, for the debit of a withdrawal"));
+  // The debit goes over one of two transports, each with an address of its own. Both may be set, so that one setting
+  // switches; a mistake in the other one shows now and not on the day it is needed.
+  const transport = text("TRADING_DEBIT_TRANSPORT") ?? "grpc";
+  if (transport !== "grpc" && transport !== "rest") problems.push("TRADING_DEBIT_TRANSPORT must be grpc or rest");
+  const [addressName, otherName] = transport === "rest" ? ["TRADING_BASE_URL", "TRADING_GRPC_URL"] : ["TRADING_GRPC_URL", "TRADING_BASE_URL"];
+  required(addressName, "trading's address, for the debit of a withdrawal");
+  const baseUrl = url("TRADING_BASE_URL", ["http:", "https:"], text("TRADING_BASE_URL"));
+  const address = grpcAddress("TRADING_GRPC_URL");
+  let tradingAddress: TradingAddress | null = null;
+  if (transport === "rest" && baseUrl !== null) tradingAddress = { transport, baseUrl };
+  if (transport === "grpc" && address !== null) tradingAddress = { transport, address };
+
+  // The address and the token for it come as a set too; the client id has a default, the secret has none.
   const tokenUrl = url("KEYCLOAK_TOKEN_URL", ["http:", "https:"], required("KEYCLOAK_TOKEN_URL", "the realm's token endpoint, for the service token payments sends to trading"));
   const clientSecret = text("KEYCLOAK_CLIENT_SECRET");
-  const tradingSet = ["TRADING_BASE_URL", "KEYCLOAK_TOKEN_URL"].filter((name) => text(name) !== undefined);
-  if (tradingSet.length === 1) problems.push(`TRADING_BASE_URL and KEYCLOAK_TOKEN_URL go together, but only ${tradingSet[0]} is set`);
+  const tradingSet = [addressName, "KEYCLOAK_TOKEN_URL"].filter((name) => text(name) !== undefined);
+  if (tradingSet.length === 1) problems.push(`${addressName} and KEYCLOAK_TOKEN_URL go together, but only ${tradingSet[0]} is set`);
   if (tradingSet.length > 0 && clientSecret === undefined) problems.push("KEYCLOAK_CLIENT_SECRET is required with KEYCLOAK_TOKEN_URL");
   if (tradingSet.length === 0 && clientSecret !== undefined) problems.push("KEYCLOAK_CLIENT_SECRET is set but KEYCLOAK_TOKEN_URL is not");
-  const trading =
-    tradingUrl !== null && tokenUrl !== null && clientSecret !== undefined
-      ? { baseUrl: tradingUrl, tokenUrl, clientId: text("KEYCLOAK_CLIENT_ID") ?? "payments", clientSecret }
+  // Without this a local run would debit in memory, with trading's address in its settings.
+  if (isLocal && text(addressName) === undefined && text(otherName) !== undefined) {
+    problems.push(`${otherName} is set, but the debit goes over ${transport === "rest" ? "REST" : "gRPC"}: set ${addressName} or change TRADING_DEBIT_TRANSPORT`);
+  }
+  const trading: TradingConfig | null =
+    tradingAddress !== null && tokenUrl !== null && clientSecret !== undefined
+      ? { ...tradingAddress, tokenUrl, clientId: text("KEYCLOAK_CLIENT_ID") ?? "payments", clientSecret }
       : null;
 
   // What a local run may leave out falls back to the local stand-ins above.

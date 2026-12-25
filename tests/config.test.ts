@@ -12,6 +12,7 @@ const production = {
   WEBHOOK_SECRET: "the-webhook-secret-itself",
   DEPOSIT_SUCCESS_URL: "https://chance.example/deposits/success",
   DEPOSIT_CANCEL_URL: "https://chance.example/deposits/cancelled",
+  TRADING_GRPC_URL: "dns:///trading-grpc.prod.svc.cluster.local:8082",
   TRADING_BASE_URL: "http://trading:8081",
   KEYCLOAK_TOKEN_URL: "http://identity:8080/realms/chance/protocol/openid-connect/token",
   KEYCLOAK_CLIENT_SECRET: "the-client-secret-itself",
@@ -52,7 +53,7 @@ describe("loadConfig", () => {
       natsUrl: production.NATS_URL,
       provider: { baseUrl: production.PROVIDER_BASE_URL, apiKey: production.PROVIDER_API_KEY, webhookSecret: production.WEBHOOK_SECRET },
       checkout: { successUrl: production.DEPOSIT_SUCCESS_URL, cancelUrl: production.DEPOSIT_CANCEL_URL },
-      trading: { baseUrl: production.TRADING_BASE_URL, tokenUrl: production.KEYCLOAK_TOKEN_URL, clientId: "payments", clientSecret: production.KEYCLOAK_CLIENT_SECRET },
+      trading: { transport: "grpc", address: production.TRADING_GRPC_URL, tokenUrl: production.KEYCLOAK_TOKEN_URL, clientId: "payments", clientSecret: production.KEYCLOAK_CLIENT_SECRET },
       auth: { audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       shutdownDelayMs: 5000,
     });
@@ -60,7 +61,7 @@ describe("loadConfig", () => {
 
   it("names every missing setting of a production run at once, without printing a value", () => {
     const problems = problemsOf({ PROVIDER_API_KEY: production.PROVIDER_API_KEY });
-    for (const name of ["DATABASE_URL", "NATS_URL", "PROVIDER_BASE_URL", "TRADING_BASE_URL", "KEYCLOAK_TOKEN_URL", "DEPOSIT_SUCCESS_URL", "DEPOSIT_CANCEL_URL", "AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE"]) {
+    for (const name of ["DATABASE_URL", "NATS_URL", "PROVIDER_BASE_URL", "TRADING_GRPC_URL","KEYCLOAK_TOKEN_URL", "DEPOSIT_SUCCESS_URL", "DEPOSIT_CANCEL_URL", "AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE"]) {
       expect(problems.some((problem) => problem.startsWith(`${name} is required`)), name).toBe(true);
     }
     expect(problems.join("\n")).not.toContain(production.PROVIDER_API_KEY);
@@ -100,11 +101,46 @@ describe("loadConfig", () => {
   });
 
   it("takes trading's address and the service token's endpoint together, with the client secret and a client id", () => {
-    const { TRADING_BASE_URL, KEYCLOAK_TOKEN_URL, KEYCLOAK_CLIENT_SECRET } = production;
+    const { TRADING_GRPC_URL, KEYCLOAK_TOKEN_URL, KEYCLOAK_CLIENT_SECRET } = production;
     expect(problemsOf({ ...production, KEYCLOAK_CLIENT_SECRET: undefined })).toEqual(["KEYCLOAK_CLIENT_SECRET is required with KEYCLOAK_TOKEN_URL"]);
-    expect(problemsOf({ APP_ENV: "local", TRADING_BASE_URL, KEYCLOAK_CLIENT_SECRET })).toEqual(["TRADING_BASE_URL and KEYCLOAK_TOKEN_URL go together, but only TRADING_BASE_URL is set"]);
+    expect(problemsOf({ APP_ENV: "local", TRADING_GRPC_URL, KEYCLOAK_CLIENT_SECRET })).toEqual(["TRADING_GRPC_URL and KEYCLOAK_TOKEN_URL go together, but only TRADING_GRPC_URL is set"]);
     expect(problemsOf({ APP_ENV: "local", KEYCLOAK_CLIENT_SECRET })).toEqual(["KEYCLOAK_CLIENT_SECRET is set but KEYCLOAK_TOKEN_URL is not"]);
-    expect(loadConfig({ APP_ENV: "local", TRADING_BASE_URL, KEYCLOAK_TOKEN_URL, KEYCLOAK_CLIENT_SECRET, KEYCLOAK_CLIENT_ID: "payments-dev" }).trading).toMatchObject({ clientId: "payments-dev" });
+    expect(loadConfig({ APP_ENV: "local", TRADING_GRPC_URL, KEYCLOAK_TOKEN_URL, KEYCLOAK_CLIENT_SECRET, KEYCLOAK_CLIENT_ID: "payments-dev" }).trading).toMatchObject({ clientId: "payments-dev" });
+  });
+
+  describe("the transport of the debit", () => {
+    const { TRADING_GRPC_URL: grpc, TRADING_BASE_URL: rest, ...neither } = production;
+
+    it("is gRPC unless TRADING_DEBIT_TRANSPORT says rest, and needs only its own address", () => {
+      const token = { tokenUrl: production.KEYCLOAK_TOKEN_URL, clientId: "payments", clientSecret: production.KEYCLOAK_CLIENT_SECRET };
+      expect(loadConfig({ ...neither, TRADING_GRPC_URL: grpc }).trading).toEqual({ transport: "grpc", address: grpc, ...token });
+      expect(loadConfig({ ...production, TRADING_DEBIT_TRANSPORT: "rest" }).trading).toEqual({ transport: "rest", baseUrl: rest, ...token });
+      expect(loadConfig({ ...neither, TRADING_BASE_URL: rest, TRADING_DEBIT_TRANSPORT: "rest" }).trading).toMatchObject({ transport: "rest" });
+
+      expect(problemsOf({ ...neither, TRADING_BASE_URL: rest })).toContainEqual(expect.stringMatching(/^TRADING_GRPC_URL is required/));
+      expect(problemsOf({ ...neither, TRADING_GRPC_URL: grpc, TRADING_DEBIT_TRANSPORT: "rest" })).toContainEqual(expect.stringMatching(/^TRADING_BASE_URL is required/));
+      expect(problemsOf({ ...production, TRADING_DEBIT_TRANSPORT: "graphql" })).toEqual(["TRADING_DEBIT_TRANSPORT must be grpc or rest"]);
+    });
+
+    it("does not fall back to the in-memory trading when a local run has the other one's address", () => {
+      expect(problemsOf({ APP_ENV: "local", TRADING_BASE_URL: rest })).toEqual(["TRADING_BASE_URL is set, but the debit goes over gRPC: set TRADING_GRPC_URL or change TRADING_DEBIT_TRANSPORT"]);
+      expect(problemsOf({ APP_ENV: "local", TRADING_GRPC_URL: grpc, TRADING_DEBIT_TRANSPORT: "rest" })).toEqual([
+        "TRADING_GRPC_URL is set, but the debit goes over REST: set TRADING_BASE_URL or change TRADING_DEBIT_TRANSPORT",
+      ]);
+    });
+
+    it.each(["trading:8082", "127.0.0.1:8125", "dns:///trading-grpc.prod.svc.cluster.local:8082"])("takes %s as the gRPC address", (address) => {
+      expect(loadConfig({ ...production, TRADING_GRPC_URL: address }).trading).toMatchObject({ address });
+    });
+
+    it.each(["http://trading:8082", "https://trading:8082", "dns://trading:8082", "trading", "trading:", "trading:0", "trading:65536", "trading:8082/v1", ":8082", "tra ding:8082"])(
+      "refuses %s as the gRPC address, also while the debit goes over REST",
+      (address) => {
+        for (const transport of ["grpc", "rest"]) {
+          expect(problemsOf({ ...production, TRADING_GRPC_URL: address, TRADING_DEBIT_TRANSPORT: transport })).toEqual(["TRADING_GRPC_URL must be host:port or dns:///host:port"]);
+        }
+      },
+    );
   });
 
   it("refuses an http URL with a user name or password, wherever it would end up", () => {
