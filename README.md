@@ -376,9 +376,10 @@ npm run e2e:local
 The script stands in for the identity provider (it serves the key set on port 8099 and signs the tokens), for tenants
 (`TenantCreated`), for the buyer (the pay button) and for trading (`WithdrawalRefunded`; the debit is the in-memory
 trading). It walks through a deposit, a withdrawal that is paid out, and a withdrawal that fails because the script
-switches `forcePayoutFailure` on in `local-runtime/runtime.json` with no restart, followed by its refund. It prints
-each step and ends with `END TO END OK`, or exit code 1 at the first step that goes wrong. The flag is switched off
-again at the end.
+switches `forcePayoutFailure` on in `local-runtime/runtime.json`, followed by its refund. Before the deposit is paid, the
+script switches new ones off for its organization in `local-runtime/flags.json` and says how long that took; the paid one
+succeeds all the same. Nothing restarts, and both files are as before at the end. The script prints each step and ends
+with `END TO END OK`, or exit code 1 at the first step that goes wrong.
 
 ## Delivery
 

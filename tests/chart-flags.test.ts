@@ -84,6 +84,11 @@ describe("the mounted file", () => {
     expect(template).toContain('{{- dict "$schema" "https://flagd.dev/schema/v0/flags.json" "flags" .Values.flags | toPrettyJson | nindent 4 }}');
   });
 
+  it("has a twin for the local run, with the same flags", () => {
+    const local = JSON.parse(readFileSync(new URL(`../local-runtime/${FLAGS_FILE_NAME}`, import.meta.url), "utf8")) as Values;
+    expect(local.flags).toEqual(values.flags);
+  });
+
   it("switches one flag off for the organization named in the values", async () => {
     const mounted = await mountedDirectory();
     const { flags } = changed(offFor(TENANT_A));

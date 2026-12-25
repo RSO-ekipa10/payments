@@ -3,9 +3,9 @@
 // buyer (the pay button of the payment page) and trading (WithdrawalRefunded). Each step is printed; the first one
 // that does not come out as expected ends the run with exit code 1.
 //
-// Settings, all optional: PAYMENTS_URL, NATS_URL, JWKS_PORT, RUNTIME_FILE, AUTH_ISSUER, AUTH_AUDIENCE.
+// Settings, all optional: PAYMENTS_URL, NATS_URL, JWKS_PORT, RUNTIME_FILE, FLAGS_FILE, AUTH_ISSUER, AUTH_AUDIENCE.
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
@@ -17,6 +17,7 @@ const PAYMENTS = setting("PAYMENTS_URL", "http://127.0.0.1:8080");
 const NATS = setting("NATS_URL", "nats://127.0.0.1:4222");
 const JWKS_PORT = Number(setting("JWKS_PORT", "8099"));
 const RUNTIME_FILE = setting("RUNTIME_FILE", fileURLToPath(new URL("../local-runtime/runtime.json", import.meta.url)));
+const FLAGS_FILE = setting("FLAGS_FILE", fileURLToPath(new URL("../local-runtime/flags.json", import.meta.url)));
 const ISSUER = setting("AUTH_ISSUER", "http://localhost:8081/realms/chance");
 const AUDIENCE = setting("AUTH_AUDIENCE", "chance");
 const TENANT = randomUUID();
@@ -71,6 +72,24 @@ const statusOf = async (kind, id, wanted) => {
   return body?.status === wanted ? body : null;
 };
 
+/** A new deposit, as often as it takes to be answered with `status`; says how long that took. */
+async function newDeposit(status) {
+  const start = Date.now();
+  const { body } = await until(`a new deposit answered with ${status}`, async () => {
+    const answer = await call("POST", "/v1/deposits", { body: { amount: 100 }, key: randomUUID() });
+    return answer.status === status && answer;
+  });
+  return { body, ms: Date.now() - start };
+}
+
+const flagsBefore = await readFile(FLAGS_FILE, "utf8");
+/** Deposits off for this run's organization, and as they were for all others. */
+const flagsPaused = () => {
+  const file = JSON.parse(flagsBefore);
+  file.flags.deposits.targeting = { if: [{ in: [{ var: "tenant" }, [TENANT]] }, "off"] };
+  return `${JSON.stringify(file, null, 2)}\n`;
+};
+
 const broker = await connect({ servers: NATS });
 const streams = (await jetstreamManager(broker)).streams;
 const js = jetstream(broker);
@@ -107,13 +126,20 @@ try {
   expect(reused.status === 409, "the same key with another body is a 409");
   say("deposit", "same key and body: 200 and the same deposit; another body: 409");
 
+  await writeFile(FLAGS_FILE, flagsPaused());
+  const refused = await newDeposit(503);
+  expect(refused.body.code === "deposits_paused", `a paused deposit: got ${JSON.stringify(refused.body)}`);
+  say("flag", `deposits off for this organization in ${FLAGS_FILE}, no restart: 503 deposits_paused after ${refused.ms} ms`);
+
   const page = await (await fetch(deposit.checkoutUrl)).text();
   const payPath = [...page.matchAll(/<form[^>]*action="([^"]+)"/g)].map((match) => match[1].replaceAll("&amp;", "&")).find((action) => action.endsWith("/pay"));
   expect(payPath, "the payment page has a pay button");
   const pay = await fetch(new URL(payPath, deposit.checkoutUrl), { method: "POST", redirect: "manual" });
   say("buyer", `pressed pay: ${pay.status}, back to ${pay.headers.get("location")}`);
   const succeeded = await until("the deposit succeeding", () => statusOf("deposits", deposit.id, "succeeded"));
-  say("deposit", `succeeded at ${succeeded.completedAt}`);
+  say("deposit", `succeeded at ${succeeded.completedAt}, although new ones are off`);
+  await writeFile(FLAGS_FILE, flagsBefore);
+  say("flag", `deposits on again: 201 after ${(await newDeposit(201)).ms} ms`);
   const depositEvent = await until("DepositSucceeded on PAYMENTS", () => published("DepositSucceeded"));
   say("events", `${depositEvent.type} ${JSON.stringify(depositEvent.data)}`);
   expect((await call("GET", `/v1/deposits/${deposit.id}`, { userId: "someone-else" })).status === 404, "another user does not see the deposit");
@@ -127,7 +153,7 @@ try {
   say("withdrawal 1", `paid out; ${paidEvent.type}`);
 
   await writeFile(RUNTIME_FILE, `${JSON.stringify({ forcePayoutFailure: true }, null, 2)}\n`);
-  say("flag", `forcePayoutFailure on in ${RUNTIME_FILE}, no restart`);
+  say("runtime key", `forcePayoutFailure on in ${RUNTIME_FILE}, no restart`);
   // payments reads the file again within its poll time (2 s in compose.yaml).
   await sleep(3000);
   const second = await call("POST", "/v1/withdrawals", { body: { amount: 700 }, key: `e2e-withdrawal-2-${TENANT}` });
@@ -147,6 +173,7 @@ try {
   console.error(`${new Date().toISOString()}  FAILED       ${error instanceof StepFailed ? error.message : error}`);
 } finally {
   await writeFile(RUNTIME_FILE, `${JSON.stringify({ forcePayoutFailure: false }, null, 2)}\n`).catch(() => undefined);
+  await writeFile(FLAGS_FILE, flagsBefore).catch(() => undefined);
   await broker.drain().catch(() => undefined);
   identity.close();
 }
