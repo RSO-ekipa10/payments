@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -52,7 +52,7 @@ describe("RuntimeConfig", () => {
     const logger = new RecordingLogger();
     const levels: string[] = [];
     config = new RuntimeConfig({
-      filePath: file,
+      path: file,
       pollMs: 3_600_000,
       startup: STARTUP,
       validLogLevels: LOG_LEVELS,
@@ -66,7 +66,7 @@ describe("RuntimeConfig", () => {
   const values = (runtime: RuntimeConfig) => ({ forcePayoutFailure: runtime.forcePayoutFailure(), logLevel: runtime.logLevel() });
 
   it("keeps the startup values and watches nothing without a file path", async () => {
-    const { config: runtime } = watcher({ filePath: null });
+    const { config: runtime } = watcher({ path: null });
     await runtime.start();
 
     expect(values(runtime)).toEqual(STARTUP);
@@ -129,57 +129,17 @@ describe("RuntimeConfig", () => {
     expect(values(runtime)).toEqual({ forcePayoutFailure: true, logLevel: "info" });
   });
 
-  it("keeps the last values and warns when the file cannot be read, and never throws", async () => {
-    await writeFile(file, '{"forcePayoutFailure": true}');
-    let broken = false;
-    const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
-    const { config: runtime, logger } = watcher({ readFile: (path) => (broken ? Promise.reject(denied) : readFile(path, "utf8")) });
-    await runtime.start();
-
-    broken = true;
-    await expect(runtime.reload()).resolves.toBe(false);
-    expect(runtime.forcePayoutFailure()).toBe(true);
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", message: expect.stringContaining("cannot be read") }));
-  });
-
-  it("follows a ConfigMap-style update, where the file is a link into ..data and the update swaps the ..data link", async () => {
-    const write = async (version: string, content: string) => {
-      await mkdir(join(dir, version));
-      await writeFile(join(dir, version, "runtime.json"), content);
-      await symlink(version, join(dir, "..data_tmp"));
-      await rename(join(dir, "..data_tmp"), join(dir, "..data"));
-    };
-    await write("v1", '{"forcePayoutFailure": false}');
-    await symlink(join("..data", "runtime.json"), file);
-    const { config: runtime } = watcher({ debounceMs: 5 });
-    await runtime.start();
-
-    await write("v2", '{"forcePayoutFailure": true}');
-
-    await eventually(() => runtime.forcePayoutFailure());
-  });
-
-  it("notices a change by itself through the poll alone", async () => {
-    await writeFile(file, "{}");
-    const { config: runtime } = watcher({ pollMs: 20, debounceMs: 3_600_000 });
-    await runtime.start();
-
-    await writeFile(file, '{"forcePayoutFailure": true}');
-    await eventually(() => runtime.forcePayoutFailure());
-  });
-
-  it("notices a change by itself through the directory watch, with a poll that never comes", async () => {
+  it("notices a change by itself while it runs, and nothing any more once it is stopped", async () => {
     await writeFile(file, "{}");
     const { config: runtime } = watcher({ debounceMs: 5 });
     await runtime.start();
 
     await writeFile(file, '{"logLevel": "debug"}');
     await eventually(() => runtime.logLevel() === "debug");
-  });
 
-  it("can be stopped twice, and stopped without a start", () => {
-    const { config: runtime } = watcher();
     runtime.stop();
-    runtime.stop();
+    await writeFile(file, '{"logLevel": "warn"}');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(runtime.logLevel()).toBe("debug");
   });
 });

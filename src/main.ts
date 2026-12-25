@@ -73,7 +73,7 @@ async function main(): Promise<void> {
   // The runtime keys (ADR-037) of the mounted file; the log level applies at once, the force-payout-failure flag is
   // read through `runtimeConfig` by the code that sends payouts.
   const runtimeConfig = new RuntimeConfig({
-    filePath: config.runtimeConfigDir === null ? null : join(config.runtimeConfigDir, RUNTIME_CONFIG_FILE_NAME),
+    path: config.runtimeConfigDir === null ? null : join(config.runtimeConfigDir, RUNTIME_CONFIG_FILE_NAME),
     pollMs: config.runtimeConfigPollMs,
     startup: { forcePayoutFailure: config.forcePayoutFailure, logLevel: config.logLevel },
     fromEnv: config.runtimeKeysFromEnv,

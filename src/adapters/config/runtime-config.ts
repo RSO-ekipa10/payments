@@ -1,18 +1,11 @@
-import { watch } from "node:fs";
-import type { FSWatcher } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { dirname } from "node:path";
-import type { Logger, RuntimeSettings } from "../../usecases/ports.js";
+import type { RuntimeSettings } from "../../usecases/ports.js";
+import { WatchedFile } from "./watched-file.js";
+import type { WatchedFileOptions } from "./watched-file.js";
 
-// Runtime keys (ADR-037) from a file the chart mounts from a ConfigMap, read at start and again whenever it changes,
-// without a restart.
-// - An update of a ConfigMap volume swaps a link ("..data") inside the mounted directory; the file itself never
-//   "changes". So the directory is watched (any event there means a read), and the file is polled as well, because a
-//   watch can miss an update. A subPath mount is never updated at all, so the chart does not use one.
-// - The file is one JSON object, e.g. {"forcePayoutFailure": true, "logLevel": "debug"}; unknown keys are ignored.
-// - The order is defaults, then the file, then the environment: a key the environment set keeps that value (the chart
-//   sets none, so in a cluster the file decides). A missing file means the startup values; a wrong file or value is
-//   ignored with a warning and the last good value stays, so a typo cannot switch the flag off or the logs to nothing.
+// Runtime keys (ADR-037) from one JSON object, e.g. {"forcePayoutFailure": true, "logLevel": "debug"}; unknown keys are
+// ignored. The order is defaults, then the file, then the environment: a key the environment set keeps that value (the
+// chart sets none, so in a cluster the file decides). A missing file means the startup values; a wrong file or value is
+// ignored with a warning and the last good value stays, so a typo cannot switch the flag off or the logs to nothing.
 
 export interface RuntimeValues {
   forcePayoutFailure: boolean;
@@ -21,23 +14,15 @@ export interface RuntimeValues {
 
 type Key = keyof RuntimeValues;
 
-export interface RuntimeConfigOptions {
-  /** The mounted file; null: nothing is watched and the startup values stay. */
-  filePath: string | null;
-  /** The file is read this often whatever the watch says. */
-  pollMs: number;
+/** Without a path nothing is watched and the startup values stay. */
+export interface RuntimeConfigOptions extends Pick<WatchedFileOptions, "path" | "pollMs" | "logger" | "debounceMs"> {
   /** Defaults with the environment applied, from loadConfig. */
   startup: RuntimeValues;
   /** Keys the environment set: they keep their startup value whatever the file says. */
   fromEnv?: readonly Key[];
   validLogLevels: readonly string[];
-  logger: Logger;
   /** Told the new level whenever the effective log level changes. */
   onLogLevel?: (level: string) => void;
-  /** For the tests. */
-  readFile?: (path: string) => Promise<string>;
-  /** Watch events are gathered this long before one read. */
-  debounceMs?: number;
 }
 
 export interface ParsedRuntimeConfig {
@@ -82,15 +67,12 @@ export function parseRuntimeConfig(text: string, validLogLevels: readonly string
 
 export class RuntimeConfig implements RuntimeSettings {
   private current: RuntimeValues;
-  /** The text of the last read (null: no file); undefined before the first. */
-  private lastText: string | null | undefined = undefined;
-  private watcher: FSWatcher | null = null;
-  private poll: NodeJS.Timeout | null = null;
-  private debounce: NodeJS.Timeout | null = null;
-  private reading: Promise<boolean> = Promise.resolve(false);
+  private readonly file: WatchedFile;
 
   constructor(private readonly options: RuntimeConfigOptions) {
     this.current = { ...options.startup };
+    const { path, pollMs, logger, debounceMs } = options;
+    this.file = new WatchedFile({ path, name: "runtime configuration", pollMs, logger, debounceMs, onText: (text) => this.apply(text) });
   }
 
   forcePayoutFailure(): boolean {
@@ -101,61 +83,21 @@ export class RuntimeConfig implements RuntimeSettings {
     return this.current.logLevel;
   }
 
-  /** Reads the file once, then watches its directory and polls. Never throws: an unreadable file keeps the startup values. */
-  async start(): Promise<void> {
-    const { filePath, logger } = this.options;
-    if (filePath === null) return;
-    await this.reload();
-    try {
-      this.watcher = watch(dirname(filePath), { persistent: false }, () => this.readSoon());
-      this.watcher.on("error", (error) => logger.warn({ err: error }, "Watching the runtime configuration failed; the poll goes on"));
-    } catch (error) {
-      logger.warn({ err: error }, "The runtime configuration cannot be watched; only the poll reads it");
-    }
-    this.poll = setInterval(() => void this.reload(), this.options.pollMs);
-    this.poll.unref();
+  start(): Promise<void> {
+    return this.file.start();
   }
 
   stop(): void {
-    this.watcher?.close();
-    this.watcher = null;
-    if (this.poll) clearInterval(this.poll);
-    if (this.debounce) clearTimeout(this.debounce);
-    this.poll = null;
-    this.debounce = null;
+    this.file.stop();
   }
 
-  /** Reads the file now; true when an effective value changed. Reads take turns. */
+  /** Reads the file now; true when an effective value changed. */
   reload(): Promise<boolean> {
-    this.reading = this.reading.then(() => this.read());
-    return this.reading;
+    return this.file.reload();
   }
 
-  private readSoon(): void {
-    if (this.debounce) clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => {
-      this.debounce = null;
-      void this.reload();
-    }, this.options.debounceMs ?? 100);
-    this.debounce.unref();
-  }
-
-  private async read(): Promise<boolean> {
-    const { filePath, logger, startup } = this.options;
-    if (filePath === null) return false;
-    let text: string | null;
-    try {
-      text = await (this.options.readFile ?? ((path) => readFile(path, "utf8")))(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        logger.warn({ err: error }, "The runtime configuration file cannot be read; the last values stay");
-        return false;
-      }
-      text = null;
-    }
-    if (text === this.lastText) return false;
-    this.lastText = text;
-
+  private apply(text: string | null): boolean {
+    const { logger, startup } = this.options;
     const next: RuntimeValues = { ...startup };
     if (text !== null) {
       const parsed = parseRuntimeConfig(text, this.options.validLogLevels);
