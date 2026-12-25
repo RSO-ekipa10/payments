@@ -3,30 +3,22 @@ import { attachPayout, failWithdrawal, markPayoutRequested } from "../../src/dom
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderUnavailable, TenantNotReady } from "../../src/usecases/errors.js";
 import { handleProviderEvent } from "../../src/usecases/provider-events.js";
-import type { ProviderEvent } from "../../src/usecases/provider-events.js";
 import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, tenantCaller } from "../support/harness.js";
-import { setupSaga } from "../support/saga.js";
+import { eventAbout, setupSaga } from "../support/saga.js";
 import type { Saga } from "../support/saga.js";
 
-let lastEvent = 0;
-const eventAbout = (objectKind: ProviderEvent["objectKind"], objectId: string, type = "any.type"): ProviderEvent => ({
-  id: `evt_${String(++lastEvent).padStart(24, "0")}`,
-  type,
-  objectKind,
-  objectId,
-  correlationId: "corr-webhook",
-});
+let lastKey = 0;
 
 /** A pending deposit with its checkout session at the fake provider. */
 async function depositWithSession(saga: Saga, amount = 2500) {
-  const { deposit } = await createDeposit(saga.deps, tenantCaller(), { idempotencyKey: `d-${++lastEvent}`, amount });
+  const { deposit } = await createDeposit(saga.deps, tenantCaller(), { idempotencyKey: `d-${++lastKey}`, amount });
   return { deposit, sessionId: deposit.providerSessionId ?? "" };
 }
 
 /** A debited withdrawal whose payout the fake provider holds, stored on it unless `storeId` is false. */
 async function withdrawalWithPayout(saga: Saga, storeId = true) {
-  const { withdrawal } = await requestWithdrawal(saga.deps, tenantCaller(), { idempotencyKey: `w-${++lastEvent}`, amount: 400 });
+  const { withdrawal } = await requestWithdrawal(saga.deps, tenantCaller(), { idempotencyKey: `w-${++lastKey}`, amount: 400 });
   const payout = await saga.provider.createPayout({ withdrawalId: withdrawal.id, tenantId: TENANT_A, userId: withdrawal.userId, amount: withdrawal.amount });
   await saga.store.tenantTransaction(TENANT_A, async (repos) => {
     const requested = markPayoutRequested(withdrawal, saga.clock.now(), saga.clock.now());

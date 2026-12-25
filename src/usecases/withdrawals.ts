@@ -5,7 +5,7 @@ import { failWithdrawal, markDebited, markPaidOut, newWithdrawal, recordDebitAtt
 import type { Withdrawal, WithdrawalFailureReason } from "../domain/withdrawal.js";
 import { Conflict, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, backoffMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, requestHash } from "./support.js";
+import { addMs, backoffMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 /** The debit job leaves a fresh withdrawal alone this long: the request that stored it is still asking trading. */
@@ -76,16 +76,19 @@ export function storeDebitOutcome(deps: Pick<UseCaseDeps, "store" | "clock">, wi
  * debits the credits (idempotent by the withdrawal id), and its answer is stored in a second transaction.
  * Debited, or no final answer: the caller follows the status link. Too few credits, or nothing could be sent to trading:
  * the stored withdrawal is rejected, and InsufficientCredits or TradingUnavailable names it.
+ * While the flag "withdrawals" is off, a call that repeats no earlier one is Paused: nothing is stored or debited.
  */
 export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller, input: { idempotencyKey: unknown; amount: unknown }): Promise<WithdrawalResult> {
   checkIdempotencyKey(input.idempotencyKey);
   const key = input.idempotencyKey;
   const amount = guardDomain(() => parseAmount(input.amount));
   const hash = requestHash({ amount });
+  const open = await deps.flags.isOn("withdrawals", caller);
 
   const stored = await deps.store.tenantTransaction(caller.tenantId, async (repos): Promise<WithdrawalResult> => {
     const earlier = await earlierWithdrawal(repos, caller, key, hash);
     if (earlier !== null) return { withdrawal: earlier, created: false };
+    if (!open) refusePaused(deps, "withdrawals");
     const now = deps.clock.now();
     const made = newWithdrawal({
       id: deps.ids.newId(),

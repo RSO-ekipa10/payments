@@ -11,6 +11,7 @@
     "existingSecret",
     "env",
     "runtime",
+    "flags",
     "resources",
     "probes",
     "networkPolicy",
@@ -160,6 +161,23 @@
         }
       }
     },
+    "flags": {
+      "type": "object",
+      "description": "Feature flags (ADR-073) in flagd's format, rendered into flags.json beside runtime.json. The service asks for exactly these.",
+      "additionalProperties": false,
+      "required": [
+        "deposits",
+        "withdrawals"
+      ],
+      "properties": {
+        "deposits": {
+          "$ref": "#/definitions/flag"
+        },
+        "withdrawals": {
+          "$ref": "#/definitions/flag"
+        }
+      }
+    },
     "resources": {
       "type": "object"
     },
@@ -246,6 +264,161 @@
     }
   },
   "definitions": {
+    "flag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "variants",
+        "defaultVariant",
+        "metadata"
+      ],
+      "properties": {
+        "state": {
+          "description": "DISABLED would mean the default in the code, which is on: switch a flag off with defaultVariant.",
+          "const": "ENABLED"
+        },
+        "variants": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "on",
+            "off"
+          ],
+          "properties": {
+            "on": {
+              "const": true
+            },
+            "off": {
+              "const": false
+            }
+          }
+        },
+        "defaultVariant": {
+          "$ref": "#/definitions/variant"
+        },
+        "targeting": {
+          "$ref": "#/definitions/targeting"
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "owner"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "release",
+                "ops",
+                "experiment",
+                "permission"
+              ]
+            },
+            "owner": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expires": {
+              "type": "string",
+              "description": "The day by which the flag is gone from the code, as text: quote it.",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            }
+          },
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "release",
+                  "experiment"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "expires"
+            ]
+          }
+        }
+      }
+    },
+    "variant": {
+      "type": "string",
+      "enum": [
+        "on",
+        "off"
+      ]
+    },
+    "targeting": {
+      "type": "object",
+      "description": "Another variant for the organizations (tenant) or users (targetingKey) in a list. flagd knows more rules; one with a mistake in it would match nobody without a word, so only this form is taken.",
+      "additionalProperties": false,
+      "properties": {
+        "if": {
+          "type": "array",
+          "minItems": 2,
+          "items": [
+            {
+              "$ref": "#/definitions/listed"
+            },
+            {
+              "$ref": "#/definitions/variant"
+            },
+            {
+              "$ref": "#/definitions/variant"
+            }
+          ],
+          "additionalItems": false
+        }
+      }
+    },
+    "listed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "in"
+      ],
+      "properties": {
+        "in": {
+          "type": "array",
+          "minItems": 2,
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "var"
+              ],
+              "properties": {
+                "var": {
+                  "type": "string",
+                  "enum": [
+                    "tenant",
+                    "targetingKey"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "description": "An id as the token has it: a UUID in lower case.",
+                "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              }
+            }
+          ],
+          "additionalItems": false
+        }
+      }
+    },
     "probe": {
       "type": "object",
       "additionalProperties": false,

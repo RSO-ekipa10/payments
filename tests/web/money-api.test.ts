@@ -183,6 +183,29 @@ describe("POST /v1/deposits", () => {
   });
 });
 
+describe.each(["deposits", "withdrawals"] as const)("POST /v1/%s while they are paused", (flag) => {
+  const url = `/v1/${flag}`;
+
+  it("answers 503 with a code of its own and Retry-After, in the contract's shape", async () => {
+    h.flags.turn(flag, "off");
+    const response = await post(url);
+
+    expect(response).toMatchObject({ status: 503, headers: { "retry-after": "300" }, body: { code: `${flag}_paused`, instance: url } });
+    expect(response.headers["content-type"]).toContain(PROBLEM);
+    expect(response.headers["location"]).toBeUndefined();
+    expect(responseErrors(url, "post", 503, response.body)).toEqual([]);
+  });
+
+  it("goes by the organization of the token, whatever the request says", async () => {
+    h.flags.turn(flag, "off", TENANT_A);
+    const claims = { "x-tenant-id": TENANT_B, tenant: TENANT_B, ...(await h.bearer(trader)) };
+    const response = await h.app.inject({ method: "POST", url: `${url}?tenant=${TENANT_B}`, headers: { ...claims, "idempotency-key": "k" }, payload: { amount: 100 } });
+
+    expect(response.json()).toMatchObject({ code: `${flag}_paused` });
+    expect((await post(url, { token: { ...trader, organization: [TENANT_B] } })).status).toBeLessThan(300);
+  });
+});
+
 describe("GET /v1/deposits/{id}", () => {
   it("shows the caller's own deposit as it is now", async () => {
     const created = await post("/v1/deposits");

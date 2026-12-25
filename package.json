@@ -22,6 +22,8 @@
     "@grpc/proto-loader": "^0.8.1",
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
+    "@openfeature/flagd-core": "^5.0.0",
+    "@openfeature/server-sdk": "^1.23.0",
     "cockatiel": "^4.0.0",
     "fastify": "^5.12.8",
     "jose": "^6.2.16",

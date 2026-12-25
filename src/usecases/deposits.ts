@@ -5,7 +5,7 @@ import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
 import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, requestHash } from "./support.js";
+import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 const MINUTE_MS = 60_000;
@@ -40,16 +40,19 @@ async function earlierDeposit(repos: TenantRepositories, caller: TenantCaller, k
  * When the provider fails, the caller gets 503 with Retry-After and the deposit waits without a session: the same key
  * does parts 2 and 3 again, and so does the reconciliation job, which fails the deposit once it expired without one.
  * Only the provider's verdict ends a deposit, never this call.
+ * While the flag "deposits" is off, a call that repeats no earlier one is Paused: nothing is stored or asked for.
  */
 export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, input: { idempotencyKey: unknown; amount: unknown }): Promise<DepositResult> {
   checkIdempotencyKey(input.idempotencyKey);
   const key = input.idempotencyKey;
   const amount = guardDomain(() => parseAmount(input.amount));
   const hash = requestHash({ amount });
+  const open = await deps.flags.isOn("deposits", caller);
 
   const { deposit, created } = await deps.store.tenantTransaction(caller.tenantId, async (repos): Promise<DepositResult> => {
     const earlier = await earlierDeposit(repos, caller, key, hash);
     if (earlier !== null) return { deposit: earlier, created: false };
+    if (!open) refusePaused(deps, "deposits");
     const now = deps.clock.now();
     const made = newDeposit({
       id: deps.ids.newId(),

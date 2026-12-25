@@ -94,6 +94,24 @@ runtime:
   forcePayoutFailure: false
   logLevel: info
 
+# Feature flags (ADR-073) in flagd's format, rendered as flags.json beside runtime.json: a change needs no restart either.
+# Off refuses new deposits or withdrawals with 503; those that exist go on.
+#   for everybody:         flags.deposits.defaultVariant: "off"
+#   for one organization:  flags.deposits.targeting: { if: [{ in: [{ var: tenant }, ["<its id>"]] }, "off"] }
+# Quote "on" and "off", in keys too: YAML reads them as true and false. Every flag has a kind and an owner, and a release
+# or experiment flag a date, expires: "2027-03-31", by which it is gone from the code. ops flags stay.
+flags:
+  deposits:
+    state: ENABLED
+    variants: { "on": true, "off": false }
+    defaultVariant: "on"
+    metadata: { kind: ops, owner: radov02 }
+  withdrawals:
+    state: ENABLED
+    variants: { "on": true, "off": false }
+    defaultVariant: "on"
+    metadata: { kind: ops, owner: radov02 }
+
 resources:
   requests:
     cpu: 50m

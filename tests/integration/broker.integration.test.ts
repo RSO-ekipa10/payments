@@ -8,7 +8,6 @@ import { GenericContainer, Wait } from "testcontainers";
 import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js";
-import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
 import { NatsEventConsumer } from "../../src/adapters/nats/nats-event-consumer.js";
 import { NatsEventPublisher } from "../../src/adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
@@ -23,7 +22,7 @@ import { sendPayouts } from "../../src/usecases/jobs.js";
 import type { PaymentsDeps } from "../../src/usecases/ports.js";
 import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { eventually } from "../support/eventually.js";
-import { CHECKOUT, RecordingLogger, TestClock, TestSettings, tenantCaller } from "../support/harness.js";
+import { RecordingLogger, createCore, tenantCaller } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -54,9 +53,11 @@ afterAll(async () => {
   await Promise.all([database?.stop(), broker?.stop()]);
 });
 
-function depsOver(overrides: Partial<PaymentsDeps> = {}): PaymentsDeps & { provider: FakePaymentProvider; settings: TestSettings } {
-  const deps = { store, clock: new TestClock(), ids: randomIds, logger, provider: new FakePaymentProvider(), trading: new FakeTrading(), settings: new TestSettings(), checkout: CHECKOUT };
-  return { ...deps, ...overrides } as PaymentsDeps & { provider: FakePaymentProvider; settings: TestSettings };
+/** What the unit tests give the use cases, but over PostgreSQL and with real ids. */
+function depsOver(overrides: Partial<PaymentsDeps> = {}) {
+  const { deps: core, settings } = createCore();
+  const deps = { ...core, settings, store, ids: randomIds, logger, provider: new FakePaymentProvider() };
+  return { ...deps, ...overrides } as typeof deps;
 }
 
 /** Another service's event on the broker, as CloudEvents JSON. */

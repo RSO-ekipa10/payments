@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { Writable } from "node:stream";
 import { status } from "@grpc/grpc-js";
 import type pg from "pg";
@@ -7,8 +8,10 @@ import { webhookSignature } from "../src/domain/webhook-signature.js";
 import type * as LoggerModule from "../src/logger.js";
 import { FakeNats } from "./support/fake-nats.js";
 import { FakePostgres } from "./support/fake-postgres.js";
+import { OFF, flagsFile, offFor } from "./support/flags.js";
 import { GrpcTrading } from "./support/grpc-trading.js";
 import { TENANT_A } from "./support/harness.js";
+import { mountedDirectory } from "./support/mounted-directory.js";
 import { freePort } from "./support/ports.js";
 import { StubServer } from "./support/stub-server.js";
 import type { Received, Reply } from "./support/stub-server.js";
@@ -172,6 +175,14 @@ async function runningBroker() {
   return Object.assign(broker, { settings: { NATS_URL: url }, found });
 }
 
+/** The directory the chart mounts, with a flags file in it. */
+async function mountedFlags(text: string) {
+  const mounted = await mountedDirectory();
+  cleanups.push(() => rm(mounted.dir, { recursive: true, force: true }));
+  await mounted.swap({ "flags.json": text });
+  return mounted;
+}
+
 describe("the running service while its neighbours fail", () => {
   let keys: Awaited<ReturnType<typeof createTestKeys>>;
   let keyServer: Awaited<ReturnType<typeof neighbour>>;
@@ -199,12 +210,12 @@ describe("the running service while its neighbours fail", () => {
 
   /** Imports main.ts, which starts the service. `stop` sends SIGTERM and waits for the exit; it runs after the test if the test did not. */
   async function start(settings: Record<string, string>) {
-    const port = String(await freePort());
+    const [port, metricsPort] = [String(await freePort()), String(await freePort())];
     for (const name of NEIGHBOURS) vi.stubEnv(name, "");
     const common = { APP_ENV: "local", LOG_LEVEL: "info", MAX_EVENT_LOOP_DELAY_MS: "10000", OUTBOX_POLL_MS: "50", JOB_POLL_MS: "50" };
     const auth = { AUTH_ISSUER: ISSUER, AUTH_AUDIENCE: AUDIENCE, AUTH_JWKS_URL: `${keyServer.url}/certs` };
     const tenants = settings["DATABASE_URL"] === undefined ? { LOCAL_TENANT_IDS: TENANT_A } : {};
-    const env = { ...common, ...auth, ...tenants, PORT: port, METRICS_PORT: String(await freePort()), ...settings };
+    const env = { ...common, ...auth, ...tenants, PORT: port, METRICS_PORT: metricsPort, ...settings };
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
 
     const signals = ["SIGTERM", "SIGINT"] as const;
@@ -238,7 +249,12 @@ describe("the running service while its neighbours fail", () => {
       const signature = `t=${t},v1=${webhookSignature(WEBHOOK_SECRET, t, Buffer.from(body)).toString("hex")}`;
       return send("/v1/webhooks/payment-provider", { method: "POST", headers: { "content-type": "application/json", "provider-signature": signature }, body });
     };
-    return { get, stop, webhook, deposit: (key: string) => post("/v1/deposits", key), withdraw: (key: string) => post("/v1/withdrawals", key) };
+    /** The value of a series, by its name and labels as a scrape shows them. */
+    const metric = async (series: string) => {
+      const lines = (await (await fetch(`http://127.0.0.1:${metricsPort}/metrics`)).text()).split("\n");
+      return Number(lines.find((line) => line.startsWith(`${series} `))?.slice(series.length));
+    };
+    return { get, stop, webhook, metric, deposit: (key: string) => post("/v1/deposits", key), withdraw: (key: string) => post("/v1/withdrawals", key) };
   }
 
   /** A deposit nobody has made; the answer shows how far a request got. */
@@ -494,14 +510,33 @@ describe("the running service while its neighbours fail", () => {
     await vi.waitFor(() => expect(wire.open).toBe(0), PATIENT);
   });
 
+  it("pauses new deposits when the mounted file switches them off, without a restart, and ends the ones that had begun", async () => {
+    const [provider, mounted] = [await paymentProvider(), await mountedFlags(flagsFile())];
+    const { deposit, withdraw, webhook, metric } = await start({ ...provider.settings, RUNTIME_CONFIG_DIR: mounted.dir });
+    const begun = await deposit("before");
+
+    await mounted.swap({ "flags.json": flagsFile(offFor(TENANT_A)) });
+    await vi.waitFor(() => expect(logged("A feature flag changed")).toEqual([expect.objectContaining({ flag: "deposits" })]), PATIENT);
+    expect(await deposit("while-off")).toMatchObject({ status: 503, code: "deposits_paused", retryAfter: "300" });
+    expect(await deposit("before")).toMatchObject({ id: begun.id });
+    expect(await withdraw("while-off")).toMatchObject({ status: "debited" });
+    provider.settle(`cs_${begun.id}`, "completed");
+    expect(await webhook("checkout.session.completed", "checkout_session", `cs_${begun.id}`)).toMatchObject({ status: "processed" });
+    expect(await metric('flag_refusals_total{flag="deposits"}')).toBe(1);
+
+    await mounted.swap({ "flags.json": flagsFile() });
+    await vi.waitFor(async () => expect(await deposit("while-off")).toMatchObject({ status: "pending" }), PATIENT);
+  });
+
   it("leaves nothing running behind when it stops", async () => {
-    const [postgres, broker] = [await database(), await runningBroker()];
-    const { stop } = await start({ ...postgres.settings, ...broker.settings });
+    const [postgres, broker, mounted] = [await database(), await runningBroker(), await mountedFlags(flagsFile())];
+    const { stop } = await start({ ...postgres.settings, ...broker.settings, RUNTIME_CONFIG_DIR: mounted.dir });
     await broker.found();
     await stop();
     cleanups.pop();
 
     await vi.waitFor(() => expect({ broker: broker.open, database: postgres.open }).toEqual({ broker: 0, database: 0 }), PATIENT);
+    await mounted.swap({ "flags.json": flagsFile(OFF) });
     await pause(400);
     expect(seen.logs.at(-1)).toMatchObject({ msg: "Stopped" });
   });
