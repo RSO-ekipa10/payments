@@ -163,10 +163,11 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
 export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
 
 /**
- * The web application with real JWT verification against a local key. It records metrics only when given `metrics`, and
- * takes the default number of requests at a time unless given `load`; it never refuses one for a lagging event loop.
+ * The web application with real JWT verification against a local key. It records metrics and traces only when given
+ * `metrics` and `tracing`, and takes the default number of requests at a time unless given `load`; it never refuses one
+ * for a lagging event loop.
  */
-export async function createHarness(options: { probes?: boolean; logLevel?: string } & Pick<WebDeps, "metrics" | "load"> = {}) {
+export async function createHarness(options: { probes?: boolean; logLevel?: string } & Pick<WebDeps, "metrics" | "tracing" | "load"> = {}) {
   const core = createCore();
   await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
@@ -193,6 +194,7 @@ export async function createHarness(options: { probes?: boolean; logLevel?: stri
     useCases: createUseCases(core.deps),
     webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
     metrics: options.metrics,
+    tracing: options.tracing,
     load: { ...NEVER_BUSY, ...options.load },
   });
   if (options.probes) addProbeRoutes(app, auth);

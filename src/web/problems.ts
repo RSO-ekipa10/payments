@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { InsufficientCredits, TradingUnavailable, Unavailable, UseCaseError } from "../usecases/errors.js";
+import { InsufficientCredits, Paused, TradingUnavailable, Unavailable, UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
 // RFC 9457 problem details. Use-case errors become HTTP answers here and nowhere else.
@@ -91,6 +91,11 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
 
 const DATABASE_RETRY_AFTER_SECONDS = "5";
 
+const paused = new WeakSet<FastifyRequest>();
+
+/** Whether the request was refused by a flag somebody switched off: a 503 for the caller, and no failure of the service. */
+export const refusedByFlag = (request: FastifyRequest): boolean => paused.has(request);
+
 /** `isUnavailable` tells the errors of a store that is out of reach or too busy from those of the service itself. */
 export function registerProblemHandlers(app: FastifyInstance, isUnavailable: (error: unknown) => boolean = () => false): void {
   app.setNotFoundHandler((request, reply) => send(reply, problem(request, 404, "not_found", "No such resource")));
@@ -100,6 +105,7 @@ export function registerProblemHandlers(app: FastifyInstance, isUnavailable: (er
       return send(reply, problem(request, error.status, error.code, error.message), error.headers);
     }
     if (error instanceof UseCaseError) {
+      if (error instanceof Paused) paused.add(request);
       const body = problem(request, STATUS_BY_KIND[error.kind], error.code, error.message, error.fields.length ? [...error.fields] : undefined);
       // A 503 tells the caller when to come back.
       const headers: Record<string, string> = error instanceof Unavailable ? { "retry-after": String(error.retryAfterSeconds) } : {};

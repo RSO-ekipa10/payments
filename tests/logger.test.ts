@@ -1,6 +1,9 @@
 import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { inSpan } from "../src/adapters/tracing/span.js";
+import { startTracing } from "../src/adapters/tracing/tracing.js";
 import { createLogger } from "../src/logger.js";
+import { startTraceStore } from "./support/traces.js";
 
 function lines() {
   const written: string[] = [];
@@ -29,5 +32,20 @@ describe("the logger", () => {
     const { logger, last } = lines();
     logger.warn({ err: "broken" }, "odd");
     expect(last()).toMatchObject({ err: "broken" });
+  });
+
+  it("names the trace in a line written inside one, without being told, and in no other", async () => {
+    const store = await startTraceStore();
+    const { logger, last } = lines();
+    const tracing = await startTracing({ service: "payments", version: "c0ffee", endpoint: store.url, tenantOf: () => null, logger });
+    await inSpan("work", {}, () => Promise.resolve(logger.info({ job: "payout" }, "inside")));
+    const inside = last();
+    logger.info("outside");
+    await tracing.stop();
+    await store.close();
+
+    const [span] = store.spans();
+    expect(inside).toMatchObject({ job: "payout", msg: "inside", trace_id: span?.traceId, span_id: span?.spanId });
+    expect(last()).toEqual(expect.not.objectContaining({ trace_id: expect.anything() }));
   });
 });

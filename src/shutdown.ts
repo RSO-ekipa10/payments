@@ -17,6 +17,8 @@ export interface ShutdownSteps {
   closeEvents(): Promise<void>;
   /** Ends the database pool, if there is one. */
   closeDatabase(): Promise<void>;
+  /** Sends the last traces; after everything else, which still adds to them. */
+  sendTraces(): Promise<void>;
 }
 
 export interface ShutdownOptions {
@@ -33,9 +35,10 @@ export interface ShutdownOptions {
  * Graceful shutdown on SIGTERM (Kubernetes) or SIGINT (a terminal), in two parts. The drain: readiness answers 503 at
  * once and the service keeps working for `delayMs`, because the load balancer needs a moment to stop sending requests
  * (without it, requests that arrive while the server closes fail with 502). Then the steps, one after the other: stop
- * accepting requests, finish the ones in flight, stop the loops, close the broker and the pool. A timer started with
- * the drain exits with 1 when all of it takes longer than `delayMs` plus `timeoutMs`, and it never keeps the process
- * alive. A failing step exits with 1 as well and the steps after it do not run. A second signal changes nothing.
+ * accepting requests, finish the ones in flight, stop the loops, close the broker and the pool, send the last traces. A
+ * timer started with the drain exits with 1 when all of it takes longer than `delayMs` plus `timeoutMs`, and it never
+ * keeps the process alive. A failing step exits with 1 as well and the steps after it do not run. A second signal changes
+ * nothing.
  *
  * The dependencies come in as arguments, so the order and the timing can be tested with fake timers.
  */
@@ -61,6 +64,7 @@ export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): 
       await steps.stopJobs();
       await steps.closeEvents();
       await steps.closeDatabase();
+      await steps.sendTraces();
       logger.info({}, "Stopped");
       clearTimeout(hardExit);
       exit(0);

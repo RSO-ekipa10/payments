@@ -204,7 +204,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 |---|---|
 | `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
 | `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
-| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the watcher of the mounted files, the feature flags, the metrics, in-memory stores and fakes |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the watcher of the mounted files, the feature flags, the metrics, the traces, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
@@ -228,7 +228,8 @@ then keeps data in memory and logs events.
 | `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
-| `SERVICE_VERSION` | no | The running version, in every log line (`version`) and in the metric `service_info` (`unknown`). The image sets it itself, from its build argument `VERSION` (the commit) |
+| `SERVICE_VERSION` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces (`unknown`). The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent (see "Traces") |
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have no limit, and a new tenant's schema waits for them for up to 50 s |
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
@@ -370,6 +371,38 @@ sum(increase(withdrawals_total{outcome="paid"}[1d]))
   / sum(increase(withdrawals_total{outcome=~"paid|rejected|refunded"}[1d]))
 ```
 
+## Traces
+
+A trace shows one request on its way through the services and where its time went. The service takes part with
+OpenTelemetry (ADR-072); the folder [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) is the same in every Node
+service of the platform.
+
+| Span | Made for | Attributes besides the status |
+|---|---|---|
+| `POST /v1/withdrawals` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
+| `POST payment-provider` | each attempt of an HTTP call: to the provider, to Keycloak, to trading over REST | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+
+- **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
+  Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
+  goes on to the next service, so payments leaves no hole between two others.
+- **The provider's webhook** continues the trace that its request brings, like any other request.
+- **From the log to the trace.** Every log line of a request has `trace_id` and `span_id`; the logger adds them, not the
+  code that logs.
+- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up. A new deposit or
+  withdrawal that a flag refuses has its `503` in the span but no failure: somebody meant it, and `flag_refusals_total`
+  counts it.
+- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag).
+- **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
+  the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
+  spans in the batches that were lost.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span has
+  a URL, a header, a user, an amount or an idempotency key. The ready-made instrumentations record some of these by
+  themselves, which is why the few hooks here are the service's own.
+- **No span** for the probes, for `/metrics` and for the polls of the background loops.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
+  the store may need one that lets this namespace in.
+
 ## Run and test
 
 ```bash
@@ -387,13 +420,14 @@ helm lint helm -f helm/values-prod.yaml && helm template payments helm -f helm/v
 The pipeline runs the integration tests on every pull request too.
 
 `tests/outages.test.ts` starts the service itself (`src/main.ts`) while its neighbours hang, fail or come late: the
-database, NATS, Keycloak, trading and the provider are small servers on local ports, so it needs no Docker. A deposit and
-a withdrawal have to come to their end there, and every limit and timeout has to arrive from its setting.
+database, NATS, Keycloak, trading, the provider and the store for the traces are small servers on local ports, so it needs
+no Docker. A deposit and a withdrawal have to come to their end there, and every limit and timeout has to arrive from its
+setting.
 
 Two things are checked by their text only. `tests/web/metrics-wiring.test.ts` reads the metrics lines of `src/main.ts`.
-`tests/chart.test.ts` reads the chart's files for the metrics port and the limits: the chart lints and renders without
-the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that Prometheus has
-stopped scraping.
+`tests/chart.test.ts` reads the chart's files for the metrics port, the address of the traces and the limits: the chart
+lints and renders without the scrape annotations, the port name, the NetworkPolicy rule or the variable, and nothing else
+would notice that Prometheus has stopped scraping or that the traces go nowhere.
 
 **Run it end to end** (needs `../payment-provider` checked out beside this repository):
 
