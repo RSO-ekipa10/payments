@@ -29,3 +29,10 @@ capabilities:
 {{- define "payments.runtimeDir" -}}
 /etc/payments/runtime
 {{- end -}}
+
+{{/* What a version has to do, asked at the address in the shell variable api: it is ready, and its API refuses a request
+without a token. */}}
+{{- define "payments.smokeTest" -}}
+echo "ready";     wget -q -T 5 -O - "$api{{ .Values.probes.readiness.path }}"
+echo "protected"; wget -T 5 -S -O /dev/null "$api/v1/deposits/00000000-0000-7000-8000-000000000000" 2>&1 | grep 'HTTP/1.1 401'
+{{- end -}}
