@@ -12,18 +12,18 @@ const STARTUP = { forcePayoutFailure: false, logLevel: "info" };
 
 describe("parseRuntimeConfig", () => {
   it("reads the flag as a boolean or as the text true or false, and a known log level", () => {
-    expect(parseRuntimeConfig('{"forcePayoutFailure": true, "logLevel": "debug"}', LOG_LEVELS)).toEqual({ values: { forcePayoutFailure: true, logLevel: "debug" }, problems: [], invalidKeys: [] });
-    expect(parseRuntimeConfig('{"forcePayoutFailure": "false"}', LOG_LEVELS).values).toEqual({ forcePayoutFailure: false });
+    expect(parseRuntimeConfig('{"FORCE_PAYOUT_FAILURE": true, "LOG_LEVEL": "debug"}', LOG_LEVELS)).toEqual({ values: { forcePayoutFailure: true, logLevel: "debug" }, problems: [], invalidKeys: [] });
+    expect(parseRuntimeConfig('{"FORCE_PAYOUT_FAILURE": "false"}', LOG_LEVELS).values).toEqual({ forcePayoutFailure: false });
   });
 
-  it("ignores keys it does not know", () => {
-    expect(parseRuntimeConfig('{"colour": "blue"}', LOG_LEVELS)).toEqual({ values: {}, problems: [], invalidKeys: [] });
+  it("ignores keys it does not know and names them, so that a misspelt one is noticed", () => {
+    expect(parseRuntimeConfig('{"LOGLEVEL": "debug", "LOG_LEVEL": "warn"}', LOG_LEVELS)).toEqual({ values: { logLevel: "warn" }, problems: ["LOGLEVEL is no runtime key"], invalidKeys: [] });
   });
 
   it("names each wrong value by key, and a file that is no JSON object as wrong in every key", () => {
-    expect(parseRuntimeConfig('{"forcePayoutFailure": "yes", "logLevel": "loud"}', LOG_LEVELS)).toEqual({
+    expect(parseRuntimeConfig('{"FORCE_PAYOUT_FAILURE": "yes", "LOG_LEVEL": "loud"}', LOG_LEVELS)).toEqual({
       values: {},
-      problems: ["forcePayoutFailure must be true or false", `logLevel must be one of: ${LOG_LEVELS.join(", ")}`],
+      problems: ["FORCE_PAYOUT_FAILURE must be true or false", `LOG_LEVEL must be one of: ${LOG_LEVELS.join(", ")}`],
       invalidKeys: ["forcePayoutFailure", "logLevel"],
     });
     for (const text of ["{oops", "[true]", "null", '"text"']) {
@@ -78,7 +78,7 @@ describe("RuntimeConfig", () => {
     await runtime.start();
     expect(values(runtime)).toEqual(STARTUP);
 
-    await writeFile(file, '{"forcePayoutFailure": true, "logLevel": "warn"}');
+    await writeFile(file, '{"FORCE_PAYOUT_FAILURE": true, "LOG_LEVEL": "warn"}');
     await expect(runtime.reload()).resolves.toBe(true);
 
     expect(values(runtime)).toEqual({ forcePayoutFailure: true, logLevel: "warn" });
@@ -86,7 +86,7 @@ describe("RuntimeConfig", () => {
   });
 
   it("takes a key only the file sets from the file, gives a key it lacks the default, and restores all when it goes", async () => {
-    await writeFile(file, '{"forcePayoutFailure": true}');
+    await writeFile(file, '{"FORCE_PAYOUT_FAILURE": true}');
     const { config: runtime } = watcher();
     await runtime.start();
     expect(values(runtime)).toEqual({ forcePayoutFailure: true, logLevel: "info" });
@@ -97,7 +97,7 @@ describe("RuntimeConfig", () => {
   });
 
   it("applies defaults, then the file, then the environment: a key the environment set wins over the file", async () => {
-    await writeFile(file, '{"forcePayoutFailure": true, "logLevel": "debug"}');
+    await writeFile(file, '{"FORCE_PAYOUT_FAILURE": true, "LOG_LEVEL": "debug"}');
     const { config: runtime } = watcher({ startup: { forcePayoutFailure: false, logLevel: "error" }, fromEnv: ["logLevel"] });
     await runtime.start();
 
@@ -105,7 +105,7 @@ describe("RuntimeConfig", () => {
   });
 
   it("says and changes nothing when the text is the same as last time", async () => {
-    await writeFile(file, '{"forcePayoutFailure": true}');
+    await writeFile(file, '{"FORCE_PAYOUT_FAILURE": true}');
     const { config: runtime, logger } = watcher();
     await runtime.start();
     const lines = logger.lines.length;
@@ -115,14 +115,14 @@ describe("RuntimeConfig", () => {
   });
 
   it("keeps the last good value of a wrong one and warns, while an absent key goes back to its startup value", async () => {
-    await writeFile(file, '{"forcePayoutFailure": true, "logLevel": "debug"}');
+    await writeFile(file, '{"FORCE_PAYOUT_FAILURE": true, "LOG_LEVEL": "debug"}');
     const { config: runtime, logger } = watcher();
     await runtime.start();
 
-    await writeFile(file, '{"forcePayoutFailure": "maybe"}');
+    await writeFile(file, '{"FORCE_PAYOUT_FAILURE": "maybe"}');
     await runtime.reload();
     expect(values(runtime)).toEqual({ forcePayoutFailure: true, logLevel: "info" });
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { problem: "forcePayoutFailure must be true or false" } }));
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { problem: "FORCE_PAYOUT_FAILURE must be true or false" } }));
 
     await writeFile(file, "not json at all");
     await runtime.reload();
@@ -134,11 +134,11 @@ describe("RuntimeConfig", () => {
     const { config: runtime } = watcher({ debounceMs: 5 });
     await runtime.start();
 
-    await writeFile(file, '{"logLevel": "debug"}');
+    await writeFile(file, '{"LOG_LEVEL": "debug"}');
     await eventually(() => runtime.logLevel() === "debug");
 
     runtime.stop();
-    await writeFile(file, '{"logLevel": "warn"}');
+    await writeFile(file, '{"LOG_LEVEL": "warn"}');
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(runtime.logLevel()).toBe("debug");
   });

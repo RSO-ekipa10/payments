@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { withdrawalRefundedHandler } from "../../src/usecases/consumers.js";
 import { createDeposit, getDeposit } from "../../src/usecases/deposits.js";
-import { Conflict, InsufficientCredits, PaymentProviderUnavailable, Paused, ValidationFailed } from "../../src/usecases/errors.js";
+import { IdempotencyKeyReused, InsufficientCredits, PaymentProviderUnavailable, Paused, ValidationFailed } from "../../src/usecases/errors.js";
 import { runDueWork } from "../../src/usecases/jobs.js";
 import { handleProviderEvent } from "../../src/usecases/provider-events.js";
 import { getWithdrawal, requestWithdrawal } from "../../src/usecases/withdrawals.js";
@@ -50,7 +50,7 @@ describe.each(KINDS)("while $flag are paused", ({ flag, other, start, rows, call
     saga.flags.turn(flag, "off");
 
     await expect(start(saga.deps, tenantCaller(), input)).resolves.toEqual({ ...first, created: false });
-    await expect(start(saga.deps, tenantCaller(), { ...input, amount: 501 })).rejects.toThrow(Conflict);
+    await expect(start(saga.deps, tenantCaller(), { ...input, amount: 501 })).rejects.toThrow(IdempotencyKeyReused);
     expect(saga.counters.counted).not.toContain(`${flag} refused`);
   });
 

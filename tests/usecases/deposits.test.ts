@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { failDeposit } from "../../src/domain/deposit.js";
 import { attachSession, createDeposit, getDeposit, reconcileDelayMs } from "../../src/usecases/deposits.js";
-import { Conflict, NotFound, PaymentProviderRejected, PaymentProviderUnavailable, TenantNotReady, ValidationFailed } from "../../src/usecases/errors.js";
+import { IdempotencyKeyReused, NotFound, PaymentProviderRejected, PaymentProviderUnavailable, TenantNotReady, ValidationFailed } from "../../src/usecases/errors.js";
 import { CHECKOUT, TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
 
@@ -65,7 +65,7 @@ describe("createDeposit", () => {
 
     const reused = createDeposit(saga.deps, tenantCaller(), { idempotencyKey: "shared", amount: 501 });
 
-    await expect(reused).rejects.toBeInstanceOf(Conflict);
+    await expect(reused).rejects.toBeInstanceOf(IdempotencyKeyReused);
     await expect(reused).rejects.toMatchObject({ code: "idempotency_key_reused" });
     expect((await createDeposit(saga.deps, tenantCaller("user-2"), { idempotencyKey: "shared", amount: 501 })).created).toBe(true);
   });

@@ -4,4 +4,4 @@ env:
 
 # The log level is a runtime key: set here, it can change while the service runs.
 runtime:
-  logLevel: debug
+  LOG_LEVEL: debug

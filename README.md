@@ -30,7 +30,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
 
 - Both `POST`s need an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer
-  with what the first call made, as it is now; the same key with another body is `409` `idempotency_key_reused`.
+  with what the first call made, as it is now; the same key with another body is `422` `idempotency_key_reused`.
 - `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
   reached or has too many of our calls: the deposit then waits, and the same key finishes it. The payment page sends the
   buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
@@ -94,7 +94,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 Every job claims its rows under a short lease (`FOR UPDATE SKIP LOCKED`), calls out with no transaction open, and
 stores the result only if nothing else got there first, so replicas never act twice.
 
-**Failing payouts on purpose.** The runtime key `forcePayoutFailure` (ADR-037) makes payments decline a new payout
+**Failing payouts on purpose.** The runtime key `FORCE_PAYOUT_FAILURE` (ADR-037) makes payments decline a new payout
 itself, before the provider hears of it (reason `forced`), to show the compensation on demand. It never applies to a
 withdrawal whose payout may already exist. The provider's own `declinePayouts` test mode is a second, independent
 way.
@@ -225,12 +225,13 @@ tenant has one, its requests answer `503` with `Retry-After`.
 
 ## Configuration
 
-Environment variables, checked at start (`src/config.ts`): a production run stops with a message that names every
-missing or wrong setting (values are never printed). Only `APP_ENV=local` may leave the infrastructure ones out; it
-then keeps data in memory and logs events.
+Environment variables, and files for the secrets, checked at start (`src/config.ts`): a production run stops with a
+message that names every missing or wrong setting (values are never printed). Only `APP_ENV=local` may leave the
+infrastructure ones out; it then keeps data in memory and logs events.
 
 | Variable | Secret | Meaning |
 |---|---|---|
+| `SECRETS_DIR` | no | The directory with the secret settings as files, one per key (see below); the chart sets it. Without it they are environment variables too, as in a local run |
 | `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
 | `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
@@ -260,18 +261,29 @@ then keeps data in memory and logs events.
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ROLES_CLAIM`, `AUTH_TENANT_CLAIM` | no | Verification of user tokens (always verified). The token holds exactly one organization (`AUTH_TENANT_CLAIM`); its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the role, and a `trader` or `tenant-admin` realm role (`AUTH_ROLES_CLAIM`) is ignored (token contract v2) |
 | `RUNTIME_CONFIG_DIR` | no | The mounted directory of `runtime.json` (ADR-037) and `flags.json` (see "Feature flags"); the chart sets it. Unset, no file is watched |
 | `RUNTIME_CONFIG_POLL_MS` | no | How often the two files are read besides the watch (10000; 1000 to 3600000) |
-| `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.forcePayoutFailure` of the chart, never an environment variable |
+| `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.FORCE_PAYOUT_FAILURE` of the chart, never an environment variable |
 | `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
 | `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
 
-In the cluster the Secret `payments-env` holds `DATABASE_URL`, `PROVIDER_API_KEY`, `WEBHOOK_SECRET` and
-`KEYCLOAK_CLIENT_SECRET`; the other settings are in the chart's ConfigMap, and the runtime keys (`LOG_LEVEL`,
-`FORCE_PAYOUT_FAILURE`) in `runtime.json` of a second ConfigMap, with the feature flags beside them in `flags.json`. It is
-mounted as a directory and watched, so both change without a restart. For the runtime keys the order is defaults, then
-the file, then the environment.
+**Secrets are files in the cluster** (ADR-064): the Secret `payments-env` with `DATABASE_URL`, `PROVIDER_API_KEY`,
+`WEBHOOK_SECRET` and `KEYCLOAK_CLIENT_SECRET` is mounted read-only at `/run/secrets/app`, so child processes and anything
+that prints the environment never see them. Each file is a setting, its name the variable and its content the value, and it
+wins over a variable of the same name ([`src/secret-files.ts`](src/secret-files.ts), the same in every Node service). They
+are read once, at start: the workflow `cluster` of [`deployments`](https://github.com/RSO-ekipa10/deployments), which makes
+the Secret from the organization secret `PAYMENTS_ENV`, restarts the Pods when a value has changed.
+
+The other settings are in the chart's ConfigMap, and the runtime keys (`LOG_LEVEL`, `FORCE_PAYOUT_FAILURE`) in
+`runtime.json` of a second ConfigMap, with the feature flags beside them in `flags.json`. It is mounted as a directory and
+watched, so both change without a restart. For the runtime keys the order is defaults, then the file, then the
+environment.
+
+**Changing a runtime key in the cluster** is a pull request in the repository `deployments`: `settings` of payments gets
+`"runtime.FORCE_PAYOUT_FAILURE": "true"` or `"runtime.LOG_LEVEL": debug`. The Pods read the new value within about a
+minute and log it. A ConfigMap changed by hand is put back, since Argo CD keeps the cluster as Git says. A wrong value or
+an unknown name changes nothing and is logged as a warning.
 
 `AUTH_ISSUER`, `DEPOSIT_SUCCESS_URL` and `DEPOSIT_CANCEL_URL` in `helm/values-prod.yaml` are empty on purpose: their
 values (`https://<public host>/realms/chance`, `https://<public host>/deposits/success` and `.../deposits/cancelled`)
@@ -468,7 +480,7 @@ npm run e2e:local
 The script stands in for the identity provider (it serves the key set on port 8099 and signs the tokens), for tenants
 (`TenantCreated`), for the buyer (the pay button) and for trading (`WithdrawalRefunded`; the debit is the in-memory
 trading). It walks through a deposit, a withdrawal that is paid out, and a withdrawal that fails because the script
-switches `forcePayoutFailure` on in `local-runtime/runtime.json`, followed by its refund. Before the deposit is paid, the
+switches `FORCE_PAYOUT_FAILURE` on in `local-runtime/runtime.json`, followed by its refund. Before the deposit is paid, the
 script switches new ones off for its organization in `local-runtime/flags.json` and says how long that took; the paid one
 succeeds all the same. Nothing restarts, and both files are as before at the end. The script prints each step and ends
 with `END TO END OK`, or exit code 1 at the first step that goes wrong.

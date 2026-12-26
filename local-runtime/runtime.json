@@ -1,3 +1,3 @@
 {
-  "forcePayoutFailure": false
+  "FORCE_PAYOUT_FAILURE": "false"
 }

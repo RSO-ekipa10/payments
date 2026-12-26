@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { loadConfig } from "../src/config.js";
+import { parseRuntimeConfig } from "../src/adapters/config/runtime-config.js";
+import { LOG_LEVELS, loadConfig } from "../src/config.js";
 
 // What the chart's files say about the metrics port, the address of the traces and the settings. A chart without the scrape
 // annotations, the port name, the NetworkPolicy rule or a variable still lints and renders; Prometheus then scrapes nothing
@@ -15,6 +16,7 @@ interface Values {
   tracing: { endpoint: string };
   podAnnotations: Record<string, string>;
   env: Record<string, string>;
+  runtime: Record<string, string>;
   networkPolicy: { enabled: boolean; metrics: { namespace: string } };
 }
 
@@ -88,6 +90,26 @@ describe("the address of the traces", () => {
   });
 });
 
+describe("the Secret", () => {
+  const code = deployment.replace(/^\s*#.*\n/gm, "");
+
+  it("reaches the service as files and never as environment variables", () => {
+    expect(code).not.toMatch(/secretRef|secretKeyRef/);
+    expect(code).toContain("- name: app-secrets\n          secret:\n            secretName: {{ .Values.existingSecret }}\n            optional: true\n            defaultMode: 0400\n");
+    expect(parse(chart("values.yaml"))).toMatchObject({ existingSecret: "payments-env" });
+  });
+
+  it("is mounted read-only in the directory that SECRETS_DIR names, which env cannot change", () => {
+    expect(code).toContain("- name: app-secrets\n              mountPath: /run/secrets/app\n              readOnly: true\n");
+    expect(code).toContain("- name: SECRETS_DIR\n              value: /run/secrets/app\n");
+    expect(property("env").propertyNames?.not?.enum).toEqual(expect.arrayContaining(["DATABASE_URL", "PROVIDER_API_KEY", "WEBHOOK_SECRET", "KEYCLOAK_CLIENT_SECRET", "SECRETS_DIR"]));
+  });
+
+  it("can be read by the user of the service through its group alone", () => {
+    expect(code).toMatch(/runAsUser: 1000\n\s+runAsGroup: 1000\n\s+fsGroup: 1000\n/);
+  });
+});
+
 describe("the NetworkPolicy", () => {
   it("limits who comes in and not where the service goes, so the traces need no rule", () => {
     expect(chart("templates/networkpolicy.yaml")).toMatch(/^ {2}policyTypes: \["Ingress"\]$/m);
@@ -126,6 +148,20 @@ describe("the limits of the service", () => {
       expect(values.env[name], `${name} in the chart`).toBe(fallback);
       expect(read("README.md"), `${name} in the README`).toContain(`\`${name}\``);
     }
+  });
+});
+
+describe("the runtime keys", () => {
+  it("have the names and values the service reads, and the service knows no other", () => {
+    expect(parseRuntimeConfig(JSON.stringify(values.runtime), LOG_LEVELS)).toEqual({ values: { forcePayoutFailure: false, logLevel: "info" }, problems: [], invalidKeys: [] });
+    expect(property("runtime").additionalProperties).toBe(false);
+    expect(Object.keys(property("runtime").properties ?? {}).sort()).toEqual(Object.keys(values.runtime).sort());
+    expect(property("runtime", "LOG_LEVEL").enum).toEqual([...LOG_LEVELS]);
+  });
+
+  it("are texts, the only thing a parameter from outside the chart can be", () => {
+    expect(property("runtime", "FORCE_PAYOUT_FAILURE")).toEqual({ type: "string", enum: ["true", "false"] });
+    expect(Object.values(values.runtime).every((value) => typeof value === "string")).toBe(true);
   });
 });
 

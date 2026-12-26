@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigError, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
 
 const production = {
@@ -267,5 +270,41 @@ describe("loadConfig", () => {
   it("does not take the token settings from a local default outside a local run", () => {
     expect(problemsOf({ ...production, AUTH_ISSUER: "" })).toEqual([expect.stringContaining("AUTH_ISSUER is required")]);
     expect(loadConfig({ ...production, AUTH_ROLES_CLAIM: "roles", AUTH_TENANT_CLAIM: "tenant" }).auth).toMatchObject({ rolesClaim: "roles", tenantClaim: "tenant" });
+  });
+});
+
+describe("the settings in files of SECRETS_DIR", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "payments-secrets-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("are the same to the service as variables, for every one the Secret holds", () => {
+    const { DATABASE_URL, PROVIDER_API_KEY, WEBHOOK_SECRET, KEYCLOAK_CLIENT_SECRET, ...variables } = production;
+    const files = { DATABASE_URL, PROVIDER_API_KEY, WEBHOOK_SECRET, KEYCLOAK_CLIENT_SECRET };
+    expect(problemsOf({ ...variables, SECRETS_DIR: dir })).toHaveLength(4);
+
+    for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), `${value}\n`);
+
+    expect(loadConfig({ ...variables, SECRETS_DIR: dir })).toEqual(loadConfig(production));
+  });
+
+  it("win over a variable, and a wrong one is named without its value", () => {
+    writeFileSync(join(dir, "WEBHOOK_SECRET"), "the-secret-of-the-file");
+    expect(loadConfig({ ...production, SECRETS_DIR: dir }).provider?.webhookSecret).toBe("the-secret-of-the-file");
+
+    writeFileSync(join(dir, "DATABASE_URL"), "mysql://payments:pw-of-the-file@db/payments");
+    expect(problemsOf({ ...production, SECRETS_DIR: dir }).join()).toMatch(/^DATABASE_URL must be (?!.*pw-of-the-file)/);
+  });
+
+  it("stop the start when the directory is not there, with its name beside the other problems", () => {
+    const gone = join(dir, "gone");
+    expect(problemsOf({ ...production, SECRETS_DIR: gone, PORT: "none" })).toEqual([
+      `SECRETS_DIR: the directory ${gone} cannot be read (ENOENT)`,
+      "PORT must be an integer from 1 to 65535",
+    ]);
   });
 });

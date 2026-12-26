@@ -3,7 +3,7 @@ import { isUuid } from "../domain/ids.js";
 import { withdrawalFailedEvent, withdrawalSucceededEvent } from "../domain/events.js";
 import { failWithdrawal, markDebited, markPaidOut, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../domain/withdrawal.js";
 import type { Withdrawal, WithdrawalFailureReason } from "../domain/withdrawal.js";
-import { Conflict, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
+import { IdempotencyKeyReused, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, backoffMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
@@ -27,7 +27,7 @@ export const rejectionOf = (withdrawal: Withdrawal): InsufficientCredits | Tradi
 async function earlierWithdrawal(repos: TenantRepositories, caller: TenantCaller, key: string, hash: string): Promise<Withdrawal | null> {
   const earlier = await repos.withdrawals.findByIdempotencyKey(caller.userId, key);
   if (earlier !== null && earlier.requestHash !== hash) {
-    throw new Conflict("idempotency_key_reused", "The Idempotency-Key was used before with another request body");
+    throw new IdempotencyKeyReused();
   }
   return earlier;
 }

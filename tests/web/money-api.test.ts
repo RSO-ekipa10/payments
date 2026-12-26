@@ -61,10 +61,10 @@ describe("POST /v1/deposits", () => {
     expect(repeat.headers["location"]).toBeUndefined();
     expect(repeat.body["id"]).toBe(first.body["id"]);
     expect(responseErrors("/v1/deposits", "post", 200, repeat.body)).toEqual([]);
-    expect(other.status).toBe(409);
+    expect(other.status).toBe(422);
     expect(other.headers["content-type"]).toContain(PROBLEM);
-    expect(other.body).toMatchObject({ status: 409, code: "idempotency_key_reused" });
-    expect(responseErrors("/v1/deposits", "post", 409, other.body)).toEqual([]);
+    expect(other.body).toMatchObject({ status: 422, code: "idempotency_key_reused" });
+    expect(responseErrors("/v1/deposits", "post", 422, other.body)).toEqual([]);
   });
 
   it("lets a tenant admin deposit too", async () => {
@@ -298,7 +298,7 @@ describe("POST /v1/withdrawals", () => {
     expect([running.status, running.body["id"]]).toEqual([202, first.body["id"]]);
     expect([ended.status, ended.body["status"]]).toEqual([200, "paid_out"]);
     expect(responseErrors("/v1/withdrawals", "post", 200, ended.body)).toEqual([]);
-    expect(other.body).toMatchObject({ status: 409, code: "idempotency_key_reused" });
+    expect(other.body).toMatchObject({ status: 422, code: "idempotency_key_reused" });
     expect(other.body).not.toHaveProperty("withdrawalId");
     expect(h.trading.requests).toHaveLength(1);
   });
