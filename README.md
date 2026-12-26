@@ -492,3 +492,9 @@ once and pushes it to Docker Hub. The steps live in the organization's shared wo
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). A push to `main` also releases the version: the pipeline writes the commit and the image digest into the repository
 [`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings them into the namespace `prod`, runs
 the smoke test and has a failed version taken back.
+
+In prod an update is blue/green (`blueGreen` in the chart, ADR-074; needs [Argo Rollouts](https://argoproj.github.io/rollouts/) in
+the cluster): the new version starts beside the old one, the smoke test asks it through the Service `payments-preview`, and
+only when it passes does `payments` move to it. The test wants the service ready, its database included, and a request without a
+token refused. A version that fails has had no users. For the minute after the switch both run and work through events and jobs,
+as in a rolling update, so a change of the schema or of an event still has to fit the version before.
