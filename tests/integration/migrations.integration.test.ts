@@ -144,6 +144,37 @@ describe("the shared migrations", () => {
     }
   });
 
+  it("leave a table alone that is in use for more than two seconds, let its writers through, and change it at the next try", async () => {
+    await pool.query("CREATE DATABASE busy_table");
+    const uri = new URL(container.getConnectionUri());
+    uri.pathname = "/busy_table";
+    const busy = createPool(uri.toString(), 3);
+    const folder = await mkdtemp(join(tmpdir(), "payments-busy-"));
+    try {
+      await runMigrations(busy, logger);
+      await writeFile(join(folder, "900_probe.sql"), "ALTER TABLE shared.outbox ADD COLUMN probe integer;\n");
+      const newer = { shared: pathToFileURL(`${folder}/`), tenant: pathToFileURL(`${folder}/`) };
+      const user = await busy.connect();
+      try {
+        // The version before, in the middle of its work.
+        await user.query("BEGIN");
+        await user.query("LOCK TABLE shared.outbox IN ROW EXCLUSIVE MODE");
+        const refused = expect(runMigrations(busy, logger, newer)).rejects.toMatchObject({ code: "55P03" });
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        // Behind the ALTER, and still within the limit of its statement.
+        await busy.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, 'a', 'chance.payments.Probe', 'probe', '{}', $2)", [tenant(1), NOW]);
+        await refused;
+        await user.query("COMMIT");
+      } finally {
+        user.release();
+      }
+      await expect(runMigrations(busy, logger, newer)).resolves.toEqual({ shared: ["900_probe.sql"], tenants: {} });
+    } finally {
+      await busy.end();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it("guard the registry: the schema name must be the one of the id", async () => {
     const id = tenant(90);
     const insert = (schema: string) => pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [id, schema, NOW]);
