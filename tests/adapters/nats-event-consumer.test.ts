@@ -1,7 +1,9 @@
+import { trace } from "@opentelemetry/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACK_WAIT_MS, NatsEventConsumer } from "../../src/adapters/nats/nats-event-consumer.js";
 import type { ConsumerSpec, NatsEventConsumerOptions } from "../../src/adapters/nats/nats-event-consumer.js";
 import { MIGRATION_LOCK_WAIT_MS } from "../../src/adapters/postgres/migrate.js";
+import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import { SHUTDOWN_TIMEOUT_MS } from "../../src/shutdown.js";
 import type { ConsumedEventHandler } from "../../src/usecases/ports.js";
 import { FakeNats } from "../support/fake-nats.js";
@@ -44,8 +46,8 @@ describe("the durable consumers", () => {
     consumer.start();
     return consumer;
   }
-  const publish = (id: string, { stream, filterSubject } = TENANTS) =>
-    broker.publish(stream, filterSubject.replace("*", id), { specversion: "1.0", id, type: "si.chance.test.Event.v1", source: "/chance/test", tenantid: TENANT_A, data: { tenantId: TENANT_A } });
+  const publish = (id: string, { stream, filterSubject } = TENANTS, headers: Record<string, string> = {}) =>
+    broker.publish(stream, filterSubject.replace("*", id), { specversion: "1.0", id, type: "si.chance.test.Event.v1", source: "/chance/test", tenantid: TENANT_A, data: { tenantId: TENANT_A } }, headers);
   const eventually = (expectations: () => void) => vi.waitFor(expectations, PATIENT);
   const warnings = () => logger.lines.filter(({ level }) => level === "warn");
   const verdicts = () => broker.verdicts.map(({ subject, kind, delayMs }) => [subject.split(".").at(-1), kind, delayMs]);
@@ -76,6 +78,22 @@ describe("the durable consumers", () => {
 
     await eventually(() => expect(verdicts()).toEqual([["first", "-NAK", 1000], ["first", "-NAK", 2000], ["first", "-NAK", 4000], ["first", "+ACK", null]]));
     expect(handled).toEqual(["first"]);
+  });
+
+  it("handle each message in the trace that its header names, and one without the header in none", async () => {
+    const tracing = await startTracing({ service: "payments", version: "test", endpoint: null, tenantOf: () => null, logger });
+    try {
+      const seen: unknown[] = [];
+      const traceId = "0af7651916cd43dd8448eb211c80319c";
+      publish("traced", TENANTS, { traceparent: `00-${traceId}-b7ad6b7169203331-01` });
+      publish("untraced", TENANTS, { "Nats-Msg-Id": "2" });
+      publish("bare");
+      consume(await broker.up(), [{ ...TENANTS, handler: (event) => (seen.push([event.id, trace.getActiveSpan()?.spanContext().traceId]), Promise.resolve()) }]);
+
+      await eventually(() => expect(seen).toEqual([["traced", traceId], ["untraced", undefined], ["bare", undefined]]));
+    } finally {
+      await tracing.stop();
+    }
   });
 
   it("do not wait for each other: with one stream missing the other is read, and that one as soon as it exists", async () => {

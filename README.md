@@ -381,16 +381,19 @@ service of the platform.
 |---|---|---|
 | `POST /v1/withdrawals` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
 | `POST payment-provider` | each attempt of an HTTP call: to the provider, to Keycloak, to trading over REST | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `process si.chance.trading.WithdrawalRefunded.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event is named `process` alone | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to the next service, so payments leaves no hole between two others.
 - **The provider's webhook** continues the trace that its request brings, like any other request.
-- **From the log to the trace.** Every log line of a request has `trace_id` and `span_id`; the logger adds them, not the
-  code that logs.
-- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up. A new deposit or
-  withdrawal that a flag refuses has its `503` in the span but no failure: somebody meant it, and `flag_refusals_total`
-  counts it.
+- **Consumed events.** The header `traceparent` of the message, beside `Nats-Msg-Id`, names the trace. An event that comes
+  again has a span for each delivery. A message without the header is handled without a span.
+- **From the log to the trace.** Every log line of a request or a consumed event has `trace_id` and `span_id`; the logger
+  adds them, not the code that logs.
+- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up, an event that
+  is given back or dropped. A new deposit or withdrawal that a flag refuses has its `503` in the span but no failure:
+  somebody meant it, and `flag_refusals_total` counts it.
 - **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag).
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
   the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of

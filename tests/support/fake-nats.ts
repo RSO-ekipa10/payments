@@ -15,6 +15,8 @@ export interface Verdict {
 
 interface Message {
   subject: string;
+  /** The block of headers as it is on the wire; "" without any. */
+  headers: string;
   body: string;
   deliveries: number;
 }
@@ -40,7 +42,7 @@ interface Stream {
   consumers: Map<string, Consumer>;
 }
 
-type Send = (to: string, body: string, message?: { subject: string; reply: string }) => boolean;
+type Send = (to: string, body: string, message?: { subject: string; reply: string; headers: string }) => boolean;
 
 const missing = (what: "stream" | "consumer") => ({ error: { code: 404, err_code: what === "stream" ? 10_059 : 10_014, description: `${what} not found` } });
 
@@ -87,10 +89,11 @@ export class FakeNats {
     return this.streams.get(stream)?.messages.map(({ subject }) => subject) ?? [];
   }
 
-  publish(streamName: string, subject: string, event: unknown): void {
+  publish(streamName: string, subject: string, event: unknown, headers: Record<string, string> = {}): void {
     const stream = this.streams.get(streamName);
     if (stream === undefined) throw new Error(`There is no stream ${streamName}`);
-    this.store(streamName, stream, subject, JSON.stringify(event));
+    const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`);
+    this.store(streamName, stream, subject, JSON.stringify(event), lines.length === 0 ? "" : `NATS/1.0\r\n${lines.join("")}\r\n`);
   }
 
   /** Listens on the port, a free one when none is given, and returns the address. */
@@ -117,10 +120,13 @@ export class FakeNats {
     socket.on("close", () => this.sockets.delete(socket));
     if (this.silent) return;
     const subscriptions = new Map<string, string>();
-    const send: Send = (to, body, { subject, reply } = { subject: to, reply: "" }) => {
+    const send: Send = (to, body, { subject, reply, headers } = { subject: to, reply: "", headers: "" }) => {
       const sid = [...subscriptions].find(([, pattern]) => takes(pattern, to))?.[0];
       if (sid === undefined) return false;
-      socket.write(["MSG", subject, sid, ...(reply ? [reply] : []), Buffer.byteLength(body)].join(" ") + `\r\n${body}\r\n`);
+      // MSG <subject> <sid> [reply] <size>, HMSG <subject> <sid> [reply] <size of the headers> <size with them>
+      const size = Buffer.byteLength(headers) + Buffer.byteLength(body);
+      const line = [headers ? "HMSG" : "MSG", subject, sid, ...(reply ? [reply] : []), ...(headers ? [Buffer.byteLength(headers)] : []), size];
+      socket.write(`${line.join(" ")}\r\n${headers}${body}\r\n`);
       return true;
     };
     socket.write(`INFO ${JSON.stringify({ server_id: "FAKE", version: "2.15.2", proto: 1, headers: true, max_payload: 1_048_576, jetstream: true })}\r\n`);
@@ -137,7 +143,9 @@ export class FakeNats {
         const sizes = verb === "PUB" ? 1 : verb === "HPUB" ? 2 : 0;
         const size = Number(words.at(-1));
         if (sizes > 0 && unread.length < start + size + 2) return;
-        const body = sizes > 0 ? unread.toString("utf8", start + (sizes === 2 ? Number(words.at(-2)) : 0), start + size) : "";
+        const bodyAt = start + (sizes === 2 ? Number(words.at(-2)) : 0);
+        const headers = unread.toString("utf8", start, bodyAt);
+        const body = sizes > 0 ? unread.toString("utf8", bodyAt, start + size) : "";
         unread = unread.subarray(sizes > 0 ? start + size + 2 : start);
 
         const [first = "", second = ""] = words;
@@ -147,18 +155,18 @@ export class FakeNats {
         else if (verb === "SUB") subscriptions.set(words.at(-1) ?? "", first);
         else if (verb === "UNSUB" && second === "") subscriptions.delete(first);
         else if (sizes > 0 && first.startsWith("$JS.ACK.")) this.judge(first, body);
-        else if (sizes > 0) this.answer(first, words.length === sizes + 2 ? second : "", body, send);
+        else if (sizes > 0) this.answer(first, words.length === sizes + 2 ? second : "", { headers, body }, send);
       }
     });
   }
 
   /** $JS.API.INFO, $JS.API.STREAM.*, $JS.API.CONSUMER.*, or an event for a stream. */
-  private answer(subject: string, reply: string, body: string, send: Send): void {
+  private answer(subject: string, reply: string, { headers, body }: Pick<Message, "headers" | "body">, send: Send): void {
     const say = (value: unknown): void => void send(reply, JSON.stringify(value));
     if (!subject.startsWith("$JS.API.")) {
       const target = [...this.streams].find(([, { config }]) => ((config["subjects"] as string[] | undefined) ?? []).some((pattern) => takes(pattern, subject)));
       if (target === undefined) return;
-      this.store(...target, subject, body);
+      this.store(...target, subject, body, headers);
       say({ stream: target[0], seq: target[1].messages.length });
       return;
     }
@@ -198,7 +206,7 @@ export class FakeNats {
       return;
     }
     if (action === "NEXT") {
-      consumer.pulls.push({ left: (JSON.parse(body) as { batch: number }).batch, send: (message, to) => send(reply, message.body, { subject: message.subject, reply: to }) });
+      consumer.pulls.push({ left: (JSON.parse(body) as { batch: number }).batch, send: ({ subject: about, headers, body: event }, to) => send(reply, event, { subject: about, reply: to, headers }) });
       this.deliver(streamName, name, consumer);
       return;
     }
@@ -206,8 +214,8 @@ export class FakeNats {
     say({ stream_name: streamName, name, created: new Date(0), config: consumer.config, delivered: none, ack_floor: none, num_ack_pending: 0, num_redelivered: 0, num_waiting: 0, num_pending: consumer.waiting.length });
   }
 
-  private store(streamName: string, stream: Stream, subject: string, body: string): void {
-    const message = { subject, body, deliveries: 0 };
+  private store(streamName: string, stream: Stream, subject: string, body: string, headers: string): void {
+    const message = { subject, headers, body, deliveries: 0 };
     stream.messages.push(message);
     for (const [name, consumer] of stream.consumers) {
       consumer.waiting.push({ ...message });
