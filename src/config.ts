@@ -1,10 +1,12 @@
-// Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
-// with one message naming every problem; values are never printed (they may hold passwords).
+// Typed configuration, checked once at start: environment variables, and for the secrets the files of SECRETS_DIR, which
+// a local run does without. A bad or missing setting stops the start with one message naming every problem; values are
+// never printed (they may hold passwords).
 // The runtime keys (ADR-037: log level, force-payout-failure) are read here as their startup values, defaults then
 // environment; the watcher of RUNTIME_CONFIG_DIR/runtime.json changes them while the service runs.
 
 import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { isUuid } from "./domain/ids.js";
+import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
 /** The files in RUNTIME_CONFIG_DIR: the runtime keys, and the feature flags (ADR-073) in flagd's format. */
 export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
@@ -127,8 +129,15 @@ const LOCAL_CHECKOUT: CheckoutConfig = {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const problems: string[] = [];
+  let settings = env;
+  try {
+    settings = withSecretFiles(env);
+  } catch (error) {
+    if (!(error instanceof SecretFilesError)) throw error;
+    problems.push(error.message);
+  }
   const text = (name: string): string | undefined => {
-    const value = env[name]?.trim();
+    const value = settings[name]?.trim();
     return value ? value : undefined;
   };
   const flag = (name: string, fallback: boolean): boolean => {

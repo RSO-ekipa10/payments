@@ -125,6 +125,7 @@
             "PROVIDER_API_KEY",
             "WEBHOOK_SECRET",
             "KEYCLOAK_CLIENT_SECRET",
+            "SECRETS_DIR",
             "PORT",
             "METRICS_PORT",
             "OTEL_EXPORTER_OTLP_ENDPOINT",

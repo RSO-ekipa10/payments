@@ -28,10 +28,10 @@ tracing:
 # Extra Pod annotations. The prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
 podAnnotations: {}
 
-# Secret settings come from this Secret as environment variables: DATABASE_URL, PROVIDER_API_KEY and WEBHOOK_SECRET
-# (the provider's key and the secret that signs its webhooks), and KEYCLOAK_CLIENT_SECRET (the client "payments",
-# whose token trading accepts). The pipeline creates it from the organization secret PAYMENTS_ENV; it is optional, so
-# the chart renders without it (a Pod without a required setting stops at start with a message that names it).
+# The Secret with the secret settings, mounted as one file per key at /run/secrets/app: DATABASE_URL, PROVIDER_API_KEY and
+# WEBHOOK_SECRET (the provider's key and the secret that signs its webhooks), and KEYCLOAK_CLIENT_SECRET (the client
+# "payments", whose token trading accepts). The repository deployments makes it from the organization secret PAYMENTS_ENV.
+# It is optional: without it the Pod starts, and the service names what it lacks.
 existingSecret: payments-env
 
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
