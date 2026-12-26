@@ -152,8 +152,8 @@ try {
   const paidEvent = await until("WithdrawalSucceeded on PAYMENTS", () => published("WithdrawalSucceeded"));
   say("withdrawal 1", `paid out; ${paidEvent.type}`);
 
-  await writeFile(RUNTIME_FILE, `${JSON.stringify({ forcePayoutFailure: true }, null, 2)}\n`);
-  say("runtime key", `forcePayoutFailure on in ${RUNTIME_FILE}, no restart`);
+  await writeFile(RUNTIME_FILE, `${JSON.stringify({ FORCE_PAYOUT_FAILURE: "true" }, null, 2)}\n`);
+  say("runtime key", `FORCE_PAYOUT_FAILURE on in ${RUNTIME_FILE}, no restart`);
   // payments reads the file again within its poll time (2 s in compose.yaml).
   await sleep(3000);
   const second = await call("POST", "/v1/withdrawals", { body: { amount: 700 }, key: `e2e-withdrawal-2-${TENANT}` });
@@ -172,7 +172,7 @@ try {
   process.exitCode = 1;
   console.error(`${new Date().toISOString()}  FAILED       ${error instanceof StepFailed ? error.message : error}`);
 } finally {
-  await writeFile(RUNTIME_FILE, `${JSON.stringify({ forcePayoutFailure: false }, null, 2)}\n`).catch(() => undefined);
+  await writeFile(RUNTIME_FILE, `${JSON.stringify({ FORCE_PAYOUT_FAILURE: "false" }, null, 2)}\n`).catch(() => undefined);
   await writeFile(FLAGS_FILE, flagsBefore).catch(() => undefined);
   await broker.drain().catch(() => undefined);
   identity.close();

@@ -2,10 +2,11 @@ import type { RuntimeSettings } from "../../usecases/ports.js";
 import { WatchedFile } from "./watched-file.js";
 import type { WatchedFileOptions } from "./watched-file.js";
 
-// Runtime keys (ADR-037) from one JSON object, e.g. {"forcePayoutFailure": true, "logLevel": "debug"}; unknown keys are
-// ignored. The order is defaults, then the file, then the environment: a key the environment set keeps that value (the
-// chart sets none, so in a cluster the file decides). A missing file means the startup values; a wrong file or value is
-// ignored with a warning and the last good value stays, so a typo cannot switch the flag off or the logs to nothing.
+// Runtime keys (ADR-037) from one JSON object, e.g. {"FORCE_PAYOUT_FAILURE": "true", "LOG_LEVEL": "debug"}. The order is
+// defaults, then the file, then the environment: a key the environment set keeps that value (the chart sets none, so in
+// a cluster the file decides). A missing file means the startup values; a wrong file or value is ignored with a warning
+// and the last good value stays, so a typo cannot switch the flag off or the logs to nothing. A key that is none of
+// these gets a warning too.
 
 export interface RuntimeValues {
   forcePayoutFailure: boolean;
@@ -13,6 +14,9 @@ export interface RuntimeValues {
 }
 
 type Key = keyof RuntimeValues;
+
+/** What the file calls each key: the name of its environment variable. */
+const NAMES: { [K in Key]: string } = { forcePayoutFailure: "FORCE_PAYOUT_FAILURE", logLevel: "LOG_LEVEL" };
 
 /** Without a path nothing is watched and the startup values stay. */
 export interface RuntimeConfigOptions extends Pick<WatchedFileOptions, "path" | "pollMs" | "logger" | "debounceMs"> {
@@ -34,7 +38,7 @@ export interface ParsedRuntimeConfig {
 
 /** Each key's reader: the value, or undefined when it is not one the key takes. */
 const READERS: { [K in Key]: (value: unknown, logLevels: readonly string[]) => RuntimeValues[K] | undefined } = {
-  // A ConfigMap value is easily written as text, so "true" and "false" count too.
+  // The chart writes texts; in a file made by hand a JSON boolean is as natural.
   forcePayoutFailure: (value) => (typeof value === "boolean" ? value : value === "true" ? true : value === "false" ? false : undefined),
   logLevel: (value, logLevels) => (typeof value === "string" && logLevels.includes(value) ? value : undefined),
 };
@@ -52,11 +56,15 @@ export function parseRuntimeConfig(text: string, validLogLevels: readonly string
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { values: {}, problems: ["the file must hold one JSON object"], invalidKeys: KEYS };
   const given = json as Record<string, unknown>;
   const parsed: ParsedRuntimeConfig = { values: {}, problems: [], invalidKeys: [] };
+  for (const name of Object.keys(given)) {
+    if (!Object.values(NAMES).includes(name)) parsed.problems.push(`${name} is no runtime key`);
+  }
   for (const key of KEYS) {
-    if (given[key] === undefined) continue;
-    const value = READERS[key](given[key], validLogLevels);
+    const name = NAMES[key];
+    if (given[name] === undefined) continue;
+    const value = READERS[key](given[name], validLogLevels);
     if (value === undefined) {
-      parsed.problems.push(key === "logLevel" ? `logLevel must be one of: ${validLogLevels.join(", ")}` : `${key} must be true or false`);
+      parsed.problems.push(`${name} must be ${key === "logLevel" ? `one of: ${validLogLevels.join(", ")}` : "true or false"}`);
       parsed.invalidKeys.push(key);
     } else {
       Object.assign(parsed.values, { [key]: value });

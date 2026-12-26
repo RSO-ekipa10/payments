@@ -157,14 +157,18 @@
       "description": "Runtime keys (ADR-037), rendered into runtime.json of a ConfigMap that is mounted as a directory and watched.",
       "additionalProperties": false,
       "required": [
-        "forcePayoutFailure",
-        "logLevel"
+        "FORCE_PAYOUT_FAILURE",
+        "LOG_LEVEL"
       ],
       "properties": {
-        "forcePayoutFailure": {
-          "type": "boolean"
+        "FORCE_PAYOUT_FAILURE": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ]
         },
-        "logLevel": {
+        "LOG_LEVEL": {
           "type": "string",
           "enum": [
             "fatal",

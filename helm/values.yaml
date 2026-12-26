@@ -92,12 +92,12 @@ env:
   SHUTDOWN_DELAY_MS: "5000"
 
 # Runtime keys (ADR-037), rendered as runtime.json into a second ConfigMap and mounted as a directory (never with
-# subPath, which is never updated). The service reads the file again when it changes, so a change needs no restart:
-#   helm upgrade ... --set runtime.forcePayoutFailure=true
-# forcePayoutFailure: payments declines every new payout itself (reason "forced"), so the withdrawal fails and is refunded.
+# subPath, which is never updated). The service reads the file again when it changes, so a change needs no restart. The
+# values are texts, as in the other services: a parameter set from outside is one too.
 runtime:
-  forcePayoutFailure: false
-  logLevel: info
+  LOG_LEVEL: info
+  # "true": payments declines every new payout itself (reason "forced"), so the withdrawal fails and is refunded.
+  FORCE_PAYOUT_FAILURE: "false"
 
 # Feature flags (ADR-073) in flagd's format, rendered as flags.json beside runtime.json: a change needs no restart either.
 # Off refuses new deposits or withdrawals with 503; those that exist go on.
