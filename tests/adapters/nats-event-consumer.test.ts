@@ -17,6 +17,7 @@ vi.setConfig({ testTimeout: 40_000 });
 
 const TENANTS = { stream: "TENANTS", durable: "payments-tenants", filterSubject: "chance.tenants.TenantCreated.*" };
 const TRADING = { stream: "TRADING", durable: "payments-trading", filterSubject: "chance.trading.WithdrawalRefunded.*" };
+const REFUSAL = { code: 400, err_code: 10_148, description: "consumer already exists" };
 
 describe("the durable consumers", () => {
   let broker: FakeNats;
@@ -117,6 +118,54 @@ describe("the durable consumers", () => {
     broker.addStream("TRADING");
     publish("refund", TRADING);
     await eventually(() => expect(handled).toEqual(["tenant", "refund"]));
+  });
+
+  it("say which of them the broker will not have, until it does", async () => {
+    broker.addStream("TRADING");
+    broker.consumerError = REFUSAL;
+    const consumer = consume(await broker.up(), [{ ...TENANTS, handler: handle }, { ...TRADING, handler: handle }]);
+    await eventually(() => expect(consumer.refused()).toEqual([TENANTS.durable, TRADING.durable]));
+
+    broker.consumerError = null;
+    publish("tenant");
+    await eventually(() => expect(handled).toEqual(["tenant"]));
+    await eventually(() => expect(consumer.refused()).toEqual([]));
+  });
+
+  it("are not refused when the broker is away or not ready, nor when a stream is missing", async () => {
+    const url = await broker.up();
+    await broker.down();
+    const consumer = consume(url, [{ ...TENANTS, handler: handle }, { ...TRADING, handler: handle }]);
+    await eventually(() => expect(warnings().length).toBeGreaterThan(2));
+    expect(consumer.refused()).toEqual([]);
+
+    let asked = 0;
+    broker.onRequest = (subject) => void (asked += subject.includes("CONSUMER.CREATE.TENANTS") ? 1 : 0);
+    broker.consumerError = { code: 503, err_code: 10_008, description: "JetStream system temporarily unavailable" };
+    await broker.up(Number(new URL(url).port));
+    await eventually(() => expect(asked).toBeGreaterThan(2));
+    await eventually(() => expect(warnings().some(({ message }) => message?.includes("does not exist yet"))).toBe(true));
+    expect(consumer.refused()).toEqual([]);
+  });
+
+  it("are not the version's fault any more once they have read, whatever the broker says later", async () => {
+    const url = await broker.up();
+    const consumer = consume(url);
+    publish("tenant");
+    await eventually(() => expect(handled).toEqual(["tenant"]));
+
+    // Turned away twice, the client gives up; the next connection asks for its consumers again.
+    await broker.down();
+    broker.refusing = true;
+    broker.consumerError = REFUSAL;
+    const before = warnings().length;
+    await broker.up(Number(new URL(url).port));
+    await eventually(() => expect(warnings().length).toBeGreaterThan(before));
+    let asked = 0;
+    broker.onRequest = (subject) => void (asked += subject.includes("CONSUMER.CREATE.TENANTS") ? 1 : 0);
+    broker.refusing = false;
+    await eventually(() => expect(asked).toBeGreaterThan(2));
+    expect(consumer.refused()).toEqual([]);
   });
 
   it("ask less and less often for a broker that is not there, up to a limit, and read once it is", async () => {

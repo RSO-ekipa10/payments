@@ -63,6 +63,8 @@ export class FakeNats {
   silent = false;
   /** Set, it refuses whoever connects, like one that does not know its users yet. */
   refusing = false;
+  /** Set, whoever wants to make or change a consumer gets this error. */
+  consumerError: { code: number; err_code: number; description: string } | null = null;
   /** Called with the subject of every request to JetStream, before the answer. */
   onRequest: (subject: string) => void = () => undefined;
   private readonly streams = new Map<string, Stream>();
@@ -193,6 +195,10 @@ export class FakeNats {
     const stream = this.streams.get(streamName);
     if (stream === undefined) {
       say(missing("stream"));
+      return;
+    }
+    if (action === "CREATE" && this.consumerError !== null) {
+      say({ error: this.consumerError });
       return;
     }
     if (action === "CREATE" && !stream.consumers.has(name)) {
