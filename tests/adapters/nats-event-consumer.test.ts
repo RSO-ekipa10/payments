@@ -96,6 +96,16 @@ describe("the durable consumers", () => {
     }
   });
 
+  it("handle an event whose headers cannot be read like one without any, and go on with the next", async () => {
+    publish("odd", TENANTS, { "Trace Id": "1", traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" });
+    publish("next");
+    consume(await broker.up(), [{ ...TENANTS, handler: handle }]);
+
+    await eventually(() => expect(broker.verdicts.map(({ kind }) => kind)).toEqual(["+ACK", "+ACK"]));
+    expect(handled).toEqual(["odd", "next"]);
+    expect(warnings()).toEqual([]);
+  });
+
   it("do not wait for each other: with one stream missing the other is read, and that one as soon as it exists", async () => {
     publish("tenant");
     consume(await broker.up(), [{ ...TRADING, handler: handle }, { ...TENANTS, handler: handle }]);
