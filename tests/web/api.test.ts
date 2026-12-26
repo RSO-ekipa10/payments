@@ -37,6 +37,18 @@ describe("health probes", () => {
     expect((await call("/health/ready")).status).toBe(200);
   });
 
+  it("is not ready while the broker refuses a consumer, which it names, but stays alive", async () => {
+    const deaf = await createHarness({ refusedConsumers: ["payments-tenants"] });
+    try {
+      const ready = await deaf.app.inject({ method: "GET", url: "/health/ready" });
+      expect(ready.statusCode).toBe(503);
+      expect(ready.json()).toMatchObject({ code: "not_ready", detail: expect.stringContaining("payments-tenants") });
+      expect((await deaf.app.inject({ method: "GET", url: "/health/live" })).statusCode).toBe(200);
+    } finally {
+      await deaf.app.close();
+    }
+  });
+
   it("is not ready when the database does not answer, but stays alive", async () => {
     const ping = h.store.ping.bind(h.store);
     h.store.ping = () => Promise.reject(new Error("connection refused"));

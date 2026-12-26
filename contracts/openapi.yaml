@@ -391,7 +391,9 @@ paths:
       tags: [Health]
       operationId: healthReady
       summary: Readiness probe
-      description: The service's own database answers. Not ready (`503`) as soon as the process shuts down.
+      description: |
+        The service's own database answers. Not ready (`503`) while the broker refuses an event consumer that has not read
+        since the start, a broker that is away does not count, and as soon as the process shuts down.
       security: []
       responses:
         '200':
@@ -403,7 +405,7 @@ paths:
               example:
                 status: up
         '503':
-          description: The database does not answer, or the service shuts down
+          description: The database does not answer, the broker refuses an event consumer, or the service shuts down
           content:
             application/problem+json:
               schema:
