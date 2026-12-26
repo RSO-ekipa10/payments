@@ -38,6 +38,8 @@ export interface Deposit {
   requestHash: string;
   /** The correlation id of the request that made it, also that of the event that ends it; null on older rows. */
   correlationId: string | null;
+  /** The trace of that request, which the reconciliation goes on with; null without one. */
+  traceparent: string | null;
   /** The provider's checkout session and where the buyer pays: null until the provider has answered. */
   providerSessionId: string | null;
   checkoutUrl: string | null;
@@ -63,13 +65,15 @@ export interface NewDeposit {
   idempotencyKey: string;
   requestHash: string;
   correlationId: string;
+  traceparent?: string | null;
   now: Date;
 }
 
-export function newDeposit({ amount, now, ...fields }: NewDeposit): Deposit {
+export function newDeposit({ amount, now, traceparent = null, ...fields }: NewDeposit): Deposit {
   const expiresAt = new Date(now.getTime() + DEPOSIT_EXPIRY_MINUTES * 60_000);
   return {
     ...fields,
+    traceparent,
     amount: parseAmount(amount),
     status: "pending",
     providerSessionId: null,

@@ -99,6 +99,7 @@ export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller
       idempotencyKey: key,
       requestHash: hash,
       correlationId: caller.correlationId,
+      traceparent: deps.traces.current(),
       now,
     });
     const fresh: Withdrawal = { ...made, nextDebitAt: addMs(now, DEBIT_GRACE_MS) };

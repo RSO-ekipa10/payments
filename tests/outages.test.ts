@@ -16,6 +16,7 @@ import { freePort } from "./support/ports.js";
 import { StubServer } from "./support/stub-server.js";
 import type { Received, Reply } from "./support/stub-server.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./support/tokens.js";
+import { startTraceStore } from "./support/traces.js";
 import { Wire } from "./support/wire.js";
 
 // src/main.ts as it runs, with neighbours that fail. What the modules do is tested next to them; here it is that the
@@ -40,7 +41,7 @@ vi.mock("../src/logger.js", async (original) => {
       done();
     },
   });
-  return { createLogger: (level: string) => createLogger(level, keep) };
+  return { createLogger: (level: string, version: string) => createLogger(level, version, keep) };
 });
 
 // A busy machine, not the service, decides how long these take; only a test that hangs gets this far.
@@ -63,6 +64,7 @@ const NEIGHBOURS = [
   "KEYCLOAK_CLIENT_SECRET",
   "RUNTIME_CONFIG_DIR",
   "FORCE_PAYOUT_FAILURE",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
 ];
 
 /** The body of an answer, a problem too: its `status` says enough. */
@@ -534,6 +536,54 @@ describe("the running service while its neighbours fail", () => {
 
     await mounted.swap({ "flags.json": flagsFile() });
     await vi.waitFor(async () => expect(await deposit("while-off")).toMatchObject({ status: "pending" }), PATIENT);
+  });
+
+  it("goes on, and ends in time, while the store for its traces hangs", async () => {
+    const [provider, store] = [await paymentProvider(), await neighbour(() => ({ status: 200 }))];
+    store.state = "silent";
+    const { deposit, withdraw, stop } = await start({ ...provider.settings, OTEL_EXPORTER_OTLP_ENDPOINT: store.url });
+
+    expect(await deposit("while-it-hangs")).toMatchObject({ status: "pending", checkoutUrl: expect.any(String) });
+    await vi.waitFor(() => expect(store.received.map(({ path }) => path)).toEqual(["/v1/traces"]), PATIENT);
+    expect(await withdraw("while-it-hangs")).toMatchObject({ status: "debited" });
+    await vi.waitFor(() => expect(provider.keys()).toHaveLength(2), PATIENT);
+    await stop();
+    cleanups.pop();
+    // This process goes on, and with it the batch that was given up; its line in the log would come in the next test.
+    await store.stop();
+    await vi.waitFor(() => expect(logged("The traces cannot be sent; until they can, they are dropped")).toHaveLength(1), PATIENT);
+  });
+
+  it("sends the traces of its requests to OTEL_EXPORTER_OTLP_ENDPOINT, a refusal by a flag not as a failure", async () => {
+    const [store, provider, mounted] = [await startTraceStore(), await paymentProvider(), await mountedFlags(flagsFile({}, OFF))];
+    cleanups.push(() => store.close());
+    const { deposit, withdraw } = await start({ ...provider.settings, RUNTIME_CONFIG_DIR: mounted.dir, OTEL_EXPORTER_OTLP_ENDPOINT: store.url, SERVICE_VERSION: "c0ffee" });
+    expect(await deposit("traced")).toMatchObject({ status: "pending" });
+    expect(await withdraw("refused")).toMatchObject({ status: 503, code: "withdrawals_paused" });
+
+    const named = (name: string) => store.spans().find((span) => span.name === name);
+    await vi.waitFor(() => expect([named("POST /v1/deposits"), named("POST /v1/withdrawals")]).not.toContain(undefined), PATIENT);
+    const [request, refused] = [named("POST /v1/deposits"), named("POST /v1/withdrawals")];
+    expect(request).toMatchObject({ kind: "server", failed: false, attributes: { "tenant.id": TENANT_A } });
+    // The signing keys for the first token, then the provider.
+    const calls = store.spans().filter(({ kind, parentSpanId }) => kind === "client" && parentSpanId === request?.spanId);
+    expect(calls.map(({ name }) => name)).toEqual(["GET 127.0.0.1", "POST 127.0.0.1"]);
+    expect(provider.received[0]?.headers["traceparent"]).toBe(`00-${request?.traceId}-${calls[1]?.spanId}-01`);
+    expect(refused).toMatchObject({ failed: false, attributes: { "http.response.status_code": 503 } });
+    expect(store.resources()).toContainEqual(expect.objectContaining({ "service.name": "payments", "service.version": "c0ffee" }));
+  });
+
+  it("sends the last traces when it stops, with the statements of each request", async () => {
+    const [store, postgres] = [await startTraceStore(), await database()];
+    cleanups.push(() => store.close());
+    const { get, stop } = await start({ ...postgres.settings, OTEL_EXPORTER_OTLP_ENDPOINT: store.url });
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ code: "tenant_not_ready" });
+    await stop();
+    cleanups.pop();
+
+    const request = store.spans().find(({ name }) => name === "GET /v1/deposits/:id");
+    const statements = store.spans().filter(({ parentSpanId, attributes }) => parentSpanId === request?.spanId && attributes["db.system.name"] !== undefined);
+    expect(statements.map(({ name }) => name)).toEqual(["pool.connect", "BEGIN", "SELECT shared.tenant_registry", "ROLLBACK"]);
   });
 
   it("leaves nothing running behind when it stops", async () => {

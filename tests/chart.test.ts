@@ -3,14 +3,16 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { loadConfig } from "../src/config.js";
 
-// What the chart's files say about the metrics port and the settings. A chart without the scrape annotations, the port name or the
-// NetworkPolicy rule still lints and renders, and Prometheus then scrapes nothing without a word.
+// What the chart's files say about the metrics port, the address of the traces and the settings. A chart without the scrape
+// annotations, the port name, the NetworkPolicy rule or a variable still lints and renders; Prometheus then scrapes nothing
+// and the traces go nowhere, without a word.
 
 const chart = (path: string): string => readFileSync(new URL(`../helm/${path}`, import.meta.url), "utf8");
 
 interface Values {
   service: { port: number };
   metrics: { port: number };
+  tracing: { endpoint: string };
   podAnnotations: Record<string, string>;
   env: Record<string, string>;
   networkPolicy: { enabled: boolean; metrics: { namespace: string } };
@@ -72,7 +74,25 @@ describe("the metrics port of the Pod", () => {
   });
 });
 
+describe("the address of the traces", () => {
+  it("is empty by default, and becomes OTEL_EXPORTER_OTLP_ENDPOINT only when it is not", () => {
+    expect(values.tracing).toEqual({ endpoint: "" });
+    expect(configmap).toMatch(/^ {2}\{\{- with \.Values\.tracing\.endpoint \}\}\n {2}OTEL_EXPORTER_OTLP_ENDPOINT: \{\{ \. \| quote \}\}\n {2}\{\{- end \}\}$/m);
+  });
+
+  it("is an http or https URL without credentials, which the ConfigMap would show, and never set through env", () => {
+    const endpoint = new RegExp(property("tracing", "endpoint").pattern ?? "$^");
+    for (const url of ["", "http://tempo.monitoring:4318", "https://traces.example/otlp"]) expect(endpoint.test(url), url).toBe(true);
+    for (const url of ["tempo:4318", "grpc://tempo:4317", "https://user:password@traces.example", "http://tempo:4318 "]) expect(endpoint.test(url), url).toBe(false);
+    expect(property("env").propertyNames?.not?.enum).toEqual(expect.arrayContaining(["OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]));
+  });
+});
+
 describe("the NetworkPolicy", () => {
+  it("limits who comes in and not where the service goes, so the traces need no rule", () => {
+    expect(chart("templates/networkpolicy.yaml")).toMatch(/^ {2}policyTypes: \["Ingress"\]$/m);
+  });
+
   it("is off by default and names monitoring as the namespace that scrapes", () => {
     expect(values.networkPolicy).toMatchObject({ enabled: false, metrics: { namespace: "monitoring" } });
   });

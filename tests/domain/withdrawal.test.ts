@@ -33,6 +33,7 @@ describe("a new withdrawal", () => {
     const { now: _now, ...fields } = input;
     expect(requested()).toEqual({
       ...fields,
+      traceparent: null,
       amount: 1200,
       status: "requested",
       reason: null,

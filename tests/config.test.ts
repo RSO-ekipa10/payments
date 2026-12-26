@@ -216,6 +216,18 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...production, PORT: "9464", METRICS_PORT: "8080" })).toMatchObject({ port: 9464, metricsPort: 8080 });
   });
 
+  it("takes the version from the image, and calls an empty one unknown", () => {
+    expect(loadConfig({ ...production, SERVICE_VERSION: "4f2e1b3" }).version).toBe("4f2e1b3");
+    for (const env of [production, { ...production, SERVICE_VERSION: "" }]) expect(loadConfig(env).version).toBe("unknown");
+  });
+
+  it("sends traces nowhere unless it is told where, and takes an http or https URL only", () => {
+    for (const env of [production, { ...production, OTEL_EXPORTER_OTLP_ENDPOINT: "" }]) expect(loadConfig(env).tracesEndpoint).toBeNull();
+    expect(loadConfig({ ...production, OTEL_EXPORTER_OTLP_ENDPOINT: "http://tempo:4318" }).tracesEndpoint).toBe("http://tempo:4318");
+    const problems = problemsOf({ ...production, OTEL_EXPORTER_OTLP_ENDPOINT: "tempo:4318" });
+    expect(problems).toEqual(["OTEL_EXPORTER_OTLP_ENDPOINT must be a URL starting with http:// or https://"]);
+  });
+
   it("limits the drain delay to what fits the chart's 30 seconds", () => {
     expect(loadConfig({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) }).shutdownDelayMs).toBe(MAX_SHUTDOWN_DELAY_MS);
     expect(problemsOf({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS + 1) })).toEqual([`SHUTDOWN_DELAY_MS must be an integer from 0 to ${MAX_SHUTDOWN_DELAY_MS}`]);

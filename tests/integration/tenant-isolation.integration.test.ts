@@ -41,7 +41,7 @@ beforeAll(async () => {
   for (const tenant of [TENANT_A, TENANT_B]) await store.transaction((r) => r.tenants.provision(tenant, core.clock.now()));
   keys = await createTestKeys();
   app = buildApp({
-    logger: createLogger("silent"),
+    logger: createLogger("silent", "test"),
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey: keys.getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => store.ping(), isDraining: () => false },
     useCases: createUseCases({ ...core.deps, store }),

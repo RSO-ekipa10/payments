@@ -18,10 +18,13 @@ import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createMigrationPool, createPool } from "./adapters/postgres/postgres-store.js";
 import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
-import { TradingClient } from "./adapters/trading/trading-client.js";
-import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { traceDatabase } from "./adapters/tracing/database.js";
+import { keptTraces } from "./adapters/tracing/kept.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
+import { TradingClient } from "./adapters/trading/trading-client.js";
+import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
 import { ConfigError, FLAGS_FILE_NAME, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
@@ -32,6 +35,7 @@ import { FLAG_DEFAULTS } from "./usecases/flags.js";
 import type { EventPublisher, Logger, PaymentProvider, PaymentsDeps, Store, Trading } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 import { tenantOfRequest } from "./web/auth.js";
+import { refusedByFlag } from "./web/problems.js";
 import { signingKeys } from "./web/signing-keys.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -71,8 +75,16 @@ async function main(): Promise<void> {
     }
     throw error;
   }
-  const logger = createLogger(config.logLevel);
+  const logger = createLogger(config.logLevel, config.version);
   logger.info({ appEnv: config.appEnv }, "Starting payments");
+  const tracing = await startTracing({
+    service: "payments",
+    version: config.version,
+    endpoint: config.tracesEndpoint,
+    tenantOf: tenantOfRequest,
+    refusedOnPurpose: refusedByFlag,
+    logger,
+  });
 
   // Two files of one mounted directory change while the service runs: the runtime keys (ADR-037), of which the log level
   // applies at once and force-payout-failure is asked by the code that sends payouts, and the feature flags (ADR-073).
@@ -98,6 +110,7 @@ async function main(): Promise<void> {
   if (config.databaseUrl !== null) {
     pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
+    traceDatabase(pool);
     await migrate(config.databaseUrl, logger);
     store = new PostgresStore(pool, logger);
   } else {
@@ -134,11 +147,23 @@ async function main(): Promise<void> {
   }
 
   // The pool's gauges come with a database; the memory store has no pool to report.
-  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });
   const counters = createMoneyCounters(metrics.registry);
   registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });
 
-  const deps: PaymentsDeps = { store, clock: systemClock, ids: randomIds, logger, provider, trading, settings: runtimeConfig, flags, counters, checkout: config.checkout };
+  const deps: PaymentsDeps = {
+    store,
+    clock: systemClock,
+    ids: randomIds,
+    logger,
+    provider,
+    trading,
+    settings: runtimeConfig,
+    flags,
+    counters,
+    traces: keptTraces,
+    checkout: config.checkout,
+  };
   const useCases = createUseCases(deps);
 
   // Local only: there is no broker to deliver their TenantCreated.
@@ -190,6 +215,7 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     metrics,
+    tracing,
     isUnavailable: databaseUnavailable,
     load: config.load,
     auth: {
@@ -241,6 +267,7 @@ async function main(): Promise<void> {
       closeDatabase: async () => {
         await pool?.end();
       },
+      sendTraces: () => tracing.stop(),
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

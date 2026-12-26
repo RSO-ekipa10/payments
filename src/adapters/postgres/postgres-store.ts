@@ -2,6 +2,7 @@ import pg from "pg";
 import type { CloudEvent } from "../../domain/events.js";
 import type { Logger, OutboxRepository, OutboxRow, Repositories, Store, TenantRepositories } from "../../usecases/ports.js";
 import { withAfterCommit } from "../after-commit.js";
+import { currentTraceparent } from "../tracing/events.js";
 import { tenantSchemaName } from "./migrate.js";
 import { depositRepository, inboxRepository, providerEventRepository, purge, tenantRegistryRepository, withdrawalRepository } from "./postgres-repositories.js";
 import { useTenantSchema } from "./tenant-scope.js";
@@ -19,6 +20,7 @@ interface OutboxDbRow {
   type: string;
   payload: CloudEvent<unknown>;
   created_at: Date;
+  traceparent: string | null;
   published_at: Date | null;
   attempts: number;
   last_error: string | null;
@@ -31,6 +33,7 @@ const toOutboxRow = (row: OutboxDbRow): OutboxRow => ({
   type: row.type,
   payload: row.payload,
   createdAt: row.created_at,
+  traceparent: row.traceparent,
   publishedAt: row.published_at,
   attempts: row.attempts,
   lastError: row.last_error,
@@ -39,13 +42,14 @@ const toOutboxRow = (row: OutboxDbRow): OutboxRow => ({
 function outboxRepository(db: Queryable): OutboxRepository {
   return {
     async add(message) {
-      await db.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)", [
+      await db.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at, traceparent) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)", [
         message.id,
         message.aggregateId,
         message.subject,
         message.type,
         JSON.stringify(message.payload),
         message.createdAt,
+        currentTraceparent(),
       ]);
     },
     async claimBatch(limit) {

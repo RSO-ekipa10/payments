@@ -78,6 +78,7 @@ export const DEPOSITS = new Table<Deposit>("deposits", {
   idempotencyKey: "idempotency_key",
   requestHash: "request_hash",
   correlationId: "correlation_id",
+  traceparent: "traceparent",
   providerSessionId: "provider_session_id",
   checkoutUrl: "checkout_url",
   failureReason: "failure_reason",
@@ -98,6 +99,7 @@ export const WITHDRAWALS = new Table<Withdrawal>("withdrawals", {
   idempotencyKey: "idempotency_key",
   requestHash: "request_hash",
   correlationId: "correlation_id",
+  traceparent: "traceparent",
   reason: "reason",
   providerPayoutId: "provider_payout_id",
   debitAttempts: "debit_attempts",
@@ -111,7 +113,7 @@ export const WITHDRAWALS = new Table<Withdrawal>("withdrawals", {
   completedAt: "completed_at",
 });
 
-/** What save() writes; who, how much, the key, the correlation id and the creation never change. */
+/** What save() writes; who, how much, the key, the correlation id, the trace and the creation never change. */
 const DEPOSIT_CHANGES = ["status", "providerSessionId", "checkoutUrl", "failureReason", "checkAttempts", "nextCheckAt", "lastError", "updatedAt", "completedAt"] as const;
 const WITHDRAWAL_CHANGES = [
   "status",

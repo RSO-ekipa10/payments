@@ -71,7 +71,8 @@ export const withdrawalRefundedHandler = (deps: UseCaseDeps): ConsumedEventHandl
         deps.logger.warn({ eventId: event.id, withdrawalId: refund.withdrawalId, status: withdrawal?.status ?? "unknown" }, "A WithdrawalRefunded fits no failed withdrawal: dropped");
         return;
       }
-      await repos.withdrawals.save(guardDomain(() => markRefunded(withdrawal, now)));
+      // The event goes on with the trace, if trading handed it on; if not, the withdrawal still knows it.
+      await deps.traces.resume(withdrawal, "refund", () => repos.withdrawals.save(guardDomain(() => markRefunded(withdrawal, now))));
       repos.afterCommit(() => deps.counters.withdrawal("refunded", withdrawal.amount));
     },
   });

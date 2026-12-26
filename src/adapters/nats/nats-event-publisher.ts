@@ -1,6 +1,6 @@
 import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, RetentionPolicy, StorageType } from "@nats-io/jetstream";
 import type { JetStreamClient } from "@nats-io/jetstream";
-import { connect, deadline, nanos } from "@nats-io/transport-node";
+import { connect, deadline, headers as messageHeaders, nanos } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import { SUBJECT_PREFIX } from "../../domain/events.js";
 import type { CloudEvent } from "../../domain/events.js";
@@ -43,9 +43,11 @@ export class NatsEventPublisher implements EventPublisher {
   ) {}
 
   /** Fails when there is no connection in time; the attempt to connect goes on, and the next publish joins it. */
-  async publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void> {
+  async publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers: Readonly<Record<string, string>> = {}): Promise<void> {
     const { js } = await deadline(this.ready(), this.connectionWaitMs);
-    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, timeout: ACKNOWLEDGEMENT_WAIT_MS });
+    const sent = messageHeaders();
+    for (const [name, value] of Object.entries(headers)) sent.set(name, value);
+    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, headers: sent, timeout: ACKNOWLEDGEMENT_WAIT_MS });
   }
 
   /** The open connection, or a new one with the stream in place. One attempt at a time, however many callers wait. */

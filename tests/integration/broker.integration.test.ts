@@ -1,5 +1,5 @@
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
-import { connect } from "@nats-io/transport-node";
+import { connect, headers } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
@@ -14,7 +14,8 @@ import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { randomIds } from "../../src/adapters/system.js";
-import { CONSUMED_EVENTS } from "../../src/domain/events.js";
+import { startTracing } from "../../src/adapters/tracing/tracing.js";
+import { CONSUMED_EVENTS, depositSucceededEvent } from "../../src/domain/events.js";
 import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "../../src/usecases/consumers.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { handleProviderEvent } from "../../src/usecases/provider-events.js";
@@ -23,6 +24,7 @@ import type { PaymentsDeps } from "../../src/usecases/ports.js";
 import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { eventually } from "../support/eventually.js";
 import { RecordingLogger, createCore, tenantCaller } from "../support/harness.js";
+import { startTraceStore } from "../support/traces.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -60,8 +62,8 @@ function depsOver(overrides: Partial<PaymentsDeps> = {}) {
   return { ...deps, ...overrides } as typeof deps;
 }
 
-/** Another service's event on the broker, as CloudEvents JSON. */
-async function publishEvent(subject: string, event: { id: string; type: string; tenantId: string; data: object }): Promise<void> {
+/** Another service's event on the broker, as CloudEvents JSON, with the header `traceparent` if one is given. */
+async function publishEvent(subject: string, event: { id: string; type: string; tenantId: string; data: object }, traceparent?: string): Promise<void> {
   const body = {
     specversion: "1.0",
     id: event.id,
@@ -73,7 +75,9 @@ async function publishEvent(subject: string, event: { id: string; type: string; 
     correlationid: "corr-broker",
     data: event.data,
   };
-  await jetstream(nats).publish(subject, JSON.stringify(body));
+  const sent = headers();
+  if (traceparent !== undefined) sent.set("traceparent", traceparent);
+  await jetstream(nats).publish(subject, JSON.stringify(body), { headers: sent });
 }
 
 async function ensureStream(name: string, prefix: string): Promise<void> {
@@ -102,6 +106,36 @@ describe("the consumers over NATS and PostgreSQL", () => {
     await expect(store.repositories.tenants.exists(tenant(1))).resolves.toBe(true);
     const inbox = await pool.query("SELECT count(*)::int AS n FROM shared.inbox WHERE consumer = $1 AND event_id = $2", [TENANT_CREATED_CONSUMER, "evt-tenant-1"]);
     expect(inbox.rows[0]).toEqual({ n: 1 });
+  });
+
+  it("handle an event in the trace that its header names", async () => {
+    await ensureStream("TENANTS", "chance.tenants");
+    const traces = await startTraceStore();
+    const tracing = await startTracing({ service: "payments", version: "test", endpoint: traces.url, tenantOf: () => null, logger });
+    const [traceId, publisher] = ["0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"];
+    const handled: string[] = [];
+    const handler = ({ id }: { id: string }) => Promise.resolve(void handled.push(id));
+    const subject = `chance.tenants.Traced.${tenant(8)}`;
+    const consumer = new NatsEventConsumer(natsUrl, logger, [{ stream: "TENANTS", durable: "traced", filterSubject: "chance.tenants.Traced.>", handler }]);
+    consumer.start();
+
+    const event = { type: "si.chance.tenants.Traced.v1", tenantId: tenant(8), data: {} };
+    await publishEvent(subject, { ...event, id: "evt-traced" }, `00-${traceId}-${publisher}-01`);
+    await publishEvent(subject, { ...event, id: "evt-untraced" });
+    await eventually(() => handled.length === 2);
+    await consumer.stop();
+    await tracing.stop();
+    await traces.close();
+
+    expect(traces.spans()).toEqual([
+      expect.objectContaining({
+        name: "process si.chance.tenants.Traced.v1",
+        kind: "consumer",
+        traceId,
+        parentSpanId: publisher,
+        attributes: expect.objectContaining({ "messaging.destination.name": subject, "messaging.message.id": "evt-traced" }),
+      }),
+    ]);
   });
 
   it("stop after the event in hand and give the fetched ones back, so the next instance has them long before the minute is over", async () => {
@@ -190,6 +224,22 @@ describe("the outbox relay over NATS", () => {
     expect(stored?.json()).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", tenantid: tenantId, data: { depositId: deposit.id, amount: 2500 } });
     // The request's id, read back from the deposit's row; the webhook is only the cause.
     expect(stored?.json()).toMatchObject({ correlationid: tenantCaller().correlationId, causationid: "evt_paid" });
+    // Nothing of this was traced.
+    expect(stored?.header.keys()).toEqual(["Nats-Msg-Id"]);
+  });
+
+  it("sends the headers it is given beside the message id", async () => {
+    const publisher = new NatsEventPublisher(natsUrl, logger, 86_400_000);
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const subject = `chance.payments.DepositSucceeded.${tenant(9)}`;
+    const now = new Date();
+    const event = depositSucceededEvent({ id: tenant(10), tenantId: tenant(9), userId: "user-1", amount: 1 }, now, { eventId: "evt-headers", now, correlationId: "corr", causationId: "req" });
+    await publisher.publish(subject, event, event.id, { traceparent });
+    await publisher.close();
+
+    const stored = await (await jetstreamManager(nats)).streams.getMessage("PAYMENTS", { last_by_subj: subject });
+    expect([stored?.header.get("Nats-Msg-Id"), stored?.header.get("traceparent")]).toEqual(["evt-headers", traceparent]);
+    expect(stored?.json()).toEqual(event);
   });
 });
 

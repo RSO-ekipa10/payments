@@ -62,6 +62,7 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
       idempotencyKey: key,
       requestHash: hash,
       correlationId: caller.correlationId,
+      traceparent: deps.traces.current(),
       now,
     });
     // The job's first look waits a minute: time enough for this request to finish parts 2 and 3 itself.

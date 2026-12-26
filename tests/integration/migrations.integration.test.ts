@@ -6,10 +6,11 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { MIGRATIONS_DIRS, migrateTenantSchema, provisionTenantSchema, runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
 import { depositRepository, withdrawalRepository } from "../../src/adapters/postgres/postgres-repositories.js";
-import { createPool } from "../../src/adapters/postgres/postgres-store.js";
-import { RecordingLogger } from "../support/harness.js";
+import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { RecordingLogger, createCore } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -114,6 +115,35 @@ describe("the shared migrations", () => {
     await expect(runMigrations(pool, logger)).resolves.toEqual({ shared: [], tenants: {} });
   });
 
+  it("let the version before 002 go on writing events and starting, and publish what it wrote without a trace", async () => {
+    await pool.query("CREATE DATABASE before_traces");
+    const uri = new URL(container.getConnectionUri());
+    uri.pathname = "/before_traces";
+    const upgraded = createPool(uri.toString(), 2);
+    const before = await mkdtemp(join(tmpdir(), "payments-shared-sql-"));
+    try {
+      await copyFile(fileURLToPath(new URL("001_init.sql", MIGRATIONS_DIRS.shared)), join(before, "001_init.sql"));
+      const older = { ...MIGRATIONS_DIRS, shared: pathToFileURL(`${before}/`) };
+      // The statement of that version.
+      const write = (n: number) =>
+        upgraded.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, 'a', 'chance.payments.Probe', 'probe', $2::jsonb, $3)", [tenant(n), JSON.stringify({ n }), NOW]);
+
+      await runMigrations(upgraded, logger, older);
+      await write(1);
+      await expect(runMigrations(upgraded, logger)).resolves.toMatchObject({ shared: ["002_outbox_traceparent.sql"] });
+      await write(2);
+      await expect(runMigrations(upgraded, logger, older)).resolves.toEqual({ shared: [], tenants: {} });
+
+      const { publisher, clock } = createCore();
+      const relay = new OutboxRelay({ store: new PostgresStore(upgraded, logger), publisher, clock, logger, pollMs: 10 });
+      await expect(relay.runOnce()).resolves.toEqual({ published: 2, failed: false });
+      expect(publisher.published.map(({ event, headers }) => ({ event, headers }))).toEqual([1, 2].map((n) => ({ event: { n }, headers: {} })));
+    } finally {
+      await upgraded.end();
+      await rm(before, { recursive: true, force: true });
+    }
+  });
+
   it("guard the registry: the schema name must be the one of the id", async () => {
     const id = tenant(90);
     const insert = (schema: string) => pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [id, schema, NOW]);
@@ -125,7 +155,7 @@ describe("the shared migrations", () => {
 describe("tenant schemas", () => {
   it("are made, migrated and registered by provisionTenantSchema, and a repeat changes nothing", async () => {
     const id = tenant(1);
-    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql"]);
+    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql", "003_traceparent.sql"]);
     await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual([]);
 
     expect(await tables(tenantSchemaName(id))).toEqual(["deposits", "schema_migrations", "withdrawals"]);
@@ -177,10 +207,10 @@ describe("tenant schemas", () => {
     await Promise.all([migrateTenantSchema(pool, id, NOW, logger), migrateTenantSchema(pool, id, NOW, logger)]);
     await Promise.all([runMigrations(pool, logger), runMigrations(pool, logger)]);
 
-    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(2);
+    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(3);
   });
 
-  it("get the correlation id column at the next start when they were made before it, and their rows stay readable without one", async () => {
+  it("get the columns for the correlation id and the trace at the next start when they were made before them; their rows stay readable, and the version before can go on", async () => {
     const id = tenant(5);
     await migrateTenantSchema(pool, id, NOW, logger, { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
     await inTenant(
@@ -194,11 +224,14 @@ describe("tenant schemas", () => {
 
     const report = await runMigrations(pool, logger);
 
-    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql"]);
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql"]);
+    const early = { tenantId: id, amount: 500, correlationId: null, traceparent: null };
     await inTenant(id, async (client) => {
-      await expect(depositRepository(client, id).findByIdempotencyKey("early", "early-deposit")).resolves.toMatchObject({ tenantId: id, amount: 500, correlationId: null });
-      await expect(withdrawalRepository(client, id).findByIdempotencyKey("early", "early-withdrawal")).resolves.toMatchObject({ tenantId: id, amount: 500, correlationId: null });
+      await expect(depositRepository(client, id).findByIdempotencyKey("early", "early-deposit")).resolves.toMatchObject(early);
+      await expect(withdrawalRepository(client, id).findByIdempotencyKey("early", "early-withdrawal")).resolves.toMatchObject(early);
+      // What the version before writes: it does not know the trace.
       expect(await depositAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
+      expect(await withdrawalAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
     });
   });
 });

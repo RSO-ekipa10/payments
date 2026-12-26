@@ -5,6 +5,7 @@ import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js"
 import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import { keptTraces } from "../../src/adapters/tracing/kept.js";
 import { webhookSignature } from "../../src/domain/webhook-signature.js";
 import { createLogger } from "../../src/logger.js";
 import { createUseCases } from "../../src/usecases/application.js";
@@ -115,7 +116,7 @@ export function createCore() {
   const settings = new TestSettings();
   const flags = new TestFlags();
   const counters = new RecordingCounters();
-  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, checkout: CHECKOUT };
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, traces: keptTraces, checkout: CHECKOUT };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
   return { store, clock, ids, logger, provider, trading, settings, flags, counters, deps, publisher };
@@ -163,10 +164,11 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
 export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
 
 /**
- * The web application with real JWT verification against a local key. It records metrics only when given `metrics`, and
- * takes the default number of requests at a time unless given `load`; it never refuses one for a lagging event loop.
+ * The web application with real JWT verification against a local key. It records metrics and traces only when given
+ * `metrics` and `tracing`, and takes the default number of requests at a time unless given `load`; it never refuses one
+ * for a lagging event loop.
  */
-export async function createHarness(options: { probes?: boolean } & Pick<WebDeps, "metrics" | "load"> = {}) {
+export async function createHarness(options: { probes?: boolean; logLevel?: string } & Pick<WebDeps, "metrics" | "tracing" | "load"> = {}) {
   const core = createCore();
   await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
@@ -187,12 +189,13 @@ export async function createHarness(options: { probes?: boolean } & Pick<WebDeps
   });
   const auth: AuthOptions = { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" };
   const app = buildApp({
-    logger: createLogger("info", sink),
+    logger: createLogger(options.logLevel ?? "info", "test", sink),
     auth,
     health: { ping: () => core.store.ping(), isDraining: () => draining },
     useCases: createUseCases(core.deps),
     webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
     metrics: options.metrics,
+    tracing: options.tracing,
     load: { ...NEVER_BUSY, ...options.load },
   });
   if (options.probes) addProbeRoutes(app, auth);
@@ -205,14 +208,15 @@ export async function createHarness(options: { probes?: boolean } & Pick<WebDeps
 
   /**
    * Posts a webhook as the provider would: `body` (an object, or text sent as it is) signed with the secret at the test
-   * clock's time, unless `signature` gives the header instead (null: none).
+   * clock's time, unless `signature` gives the header instead (null: none); in the trace of `traceparent`, if there is one.
    */
-  async function webhook(body: unknown, options: { signature?: string | null } = {}) {
+  async function webhook(body: unknown, options: { signature?: string | null; traceparent?: string } = {}) {
     const raw = typeof body === "string" ? body : JSON.stringify(body);
     const t = String(Math.floor(core.clock.now().getTime() / 1000));
     const signature = options.signature === undefined ? `t=${t},v1=${webhookSignature(WEBHOOK_SECRET, t, raw).toString("hex")}` : options.signature;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (signature !== null) headers["provider-signature"] = signature;
+    if (options.traceparent !== undefined) headers["traceparent"] = options.traceparent;
     const response = await app.inject({ method: "POST", url: "/v1/webhooks/payment-provider", headers, payload: raw });
     return { status: response.statusCode, headers: response.headers, body: response.json<Record<string, any>>() };
   }

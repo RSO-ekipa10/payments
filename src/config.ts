@@ -53,10 +53,14 @@ export interface Config {
   /** "local" allows in-memory replacements; any other value (default "production") requires every setting. */
   appEnv: string;
   isLocal: boolean;
+  /** The commit the image was built from, set by the image itself; "unknown" for any other build. */
+  version: string;
   port: number;
   /** Where the listener of GET /metrics binds; never the API port. */
   metricsPort: number;
   logLevel: string;
+  /** Where the traces go (OTLP over HTTP); null sends none. */
+  tracesEndpoint: string | null;
   /** Null only in local mode: the service then keeps its data in memory. */
   databaseUrl: string | null;
   databasePoolMax: number;
@@ -178,6 +182,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const logLevel = text("LOG_LEVEL") ?? "info";
   if (!LOG_LEVELS.includes(logLevel)) problems.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(", ")}`);
+  const tracesEndpoint = url("OTEL_EXPORTER_OTLP_ENDPOINT", ["http:", "https:"], text("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
   const databaseUrl = url("DATABASE_URL", ["postgres:", "postgresql:"], required("DATABASE_URL", "the connection string of the service's PostgreSQL database"));
   const natsUrl = url("NATS_URL", ["nats:", "tls:"], required("NATS_URL", "the NATS server"));
@@ -253,9 +258,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config: Config = {
     appEnv,
     isLocal,
+    version: text("SERVICE_VERSION") ?? "unknown",
     port,
     metricsPort,
     logLevel,
+    tracesEndpoint,
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     databaseStatementTimeoutMs: integer("DATABASE_STATEMENT_TIMEOUT_MS", 5000, 100, 60_000),

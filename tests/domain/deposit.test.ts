@@ -33,6 +33,7 @@ describe("a new deposit", () => {
     const { now: _now, ...fields } = input;
     expect(pending()).toEqual({
       ...fields,
+      traceparent: null,
       amount: 2500,
       status: "pending",
       providerSessionId: null,

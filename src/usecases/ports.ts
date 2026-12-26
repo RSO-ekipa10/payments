@@ -30,6 +30,8 @@ export interface OutboxMessage {
 }
 
 export interface OutboxRow extends OutboxMessage {
+  /** The trace of the work that wrote the row, which the store notes by itself; null when there was none. */
+  traceparent: string | null;
   publishedAt: Date | null;
   attempts: number;
   lastError: string | null;
@@ -145,9 +147,12 @@ export interface IdGenerator {
   newId(): string;
 }
 
-/** The broker, as the outbox relay uses it. The message id lets the broker drop a repeated publish. */
+/**
+ * The broker, as the outbox relay uses it. The message id lets the broker drop a repeated publish; `headers` go with the
+ * message, beside the event.
+ */
 export interface EventPublisher {
-  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers?: Readonly<Record<string, string>>): Promise<void>;
 }
 
 /**
@@ -283,12 +288,21 @@ export interface Logger {
   error(fields: object, message?: string): void;
 }
 
+/** The traces (ADR-072), for what goes on after the answer: a deposit or withdrawal keeps the one of its request. */
+export interface Traces {
+  /** What to keep; null outside a trace. */
+  current(): string | null;
+  /** Runs a step of the work in the trace that was kept, and simply runs it when none was or when it is in one already. */
+  resume<T>(kept: { tenantId: string; traceparent: string | null }, step: string, work: () => Promise<T>): Promise<T>;
+}
+
 export interface UseCaseDeps {
   store: Store;
   clock: Clock;
   ids: IdGenerator;
   logger: Logger;
   counters: MoneyCounters;
+  traces: Traces;
 }
 
 /** Where the payment page sends the buyer back: settings, never anything from a request. */

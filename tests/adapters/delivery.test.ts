@@ -1,8 +1,12 @@
+import { Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { RETRY_MAX_MS, handleDelivery, retryDelayMs } from "../../src/adapters/events/delivery.js";
 import type { Delivery } from "../../src/adapters/events/delivery.js";
+import { startTracing } from "../../src/adapters/tracing/tracing.js";
+import { createLogger } from "../../src/logger.js";
 import { TenantNotReady, UnprocessableEvent } from "../../src/usecases/errors.js";
 import { RecordingLogger, TENANT_A } from "../support/harness.js";
+import { startTraceStore } from "../support/traces.js";
 
 const event = {
   specversion: "1.0",
@@ -14,11 +18,12 @@ const event = {
 };
 
 /** A message that notes how it was settled. */
-function delivery(body: unknown, deliveryCount = 1) {
+function delivery(body: unknown, deliveryCount = 1, traceparent: string | null = null) {
   const settled: string[] = [];
   const message: Delivery = {
     data: new TextEncoder().encode(typeof body === "string" ? body : JSON.stringify(body)),
     subject: `chance.tenants.TenantCreated.${TENANT_A}`,
+    traceparent,
     deliveryCount,
     ack: () => void settled.push("ack"),
     nak: (delayMs) => void settled.push(`nak ${String(delayMs)}`),
@@ -74,5 +79,32 @@ describe("handleDelivery", () => {
       expect(settled).toEqual([expect.stringMatching(/^term /)]);
       expect(logger.lines.map((line) => line.level)).toEqual(["error"]);
     }
+  });
+
+  it("is one span per delivery in the trace of the message, failed when it is given back or dropped, and named in the log", async () => {
+    const store = await startTraceStore();
+    const tracing = await startTracing({ service: "payments", version: "test", endpoint: store.url, tenantOf: () => null, logger: new RecordingLogger() });
+    const lines: Record<string, unknown>[] = [];
+    const logger = createLogger("info", "test", new Writable({ write: (chunk: Buffer, _encoding, done) => (lines.push(JSON.parse(chunk.toString()) as Record<string, unknown>), done()) }));
+    const [trace, publisher] = ["0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"];
+    const deliver = (body: unknown, handler: () => Promise<void>) => handleDelivery(delivery(body, 1, `00-${trace}-${publisher}-01`).message, handler, logger);
+
+    await deliver(event, () => Promise.reject(Object.assign(new Error("no user ana@example.com"), { code: "23503" })));
+    await deliver(event, () => Promise.resolve(logger.info({}, "from the handler")));
+    await deliver(event, () => Promise.reject(new UnprocessableEvent("wrong type")));
+    await deliver("{not json", () => Promise.resolve());
+    await tracing.stop();
+    await store.close();
+
+    const spans = store.spans();
+    expect(spans.map(({ name, failed, attributes }) => [name, failed, attributes["error.type"]])).toEqual([
+      [`process ${event.type}`, true, "23503"],
+      [`process ${event.type}`, false, undefined],
+      [`process ${event.type}`, true, "UnprocessableEvent"],
+      ["process", true, "UnprocessableEvent"],
+    ]);
+    expect(spans.map(({ traceId, parentSpanId }) => [traceId, parentSpanId])).toEqual(spans.map(() => [trace, publisher]));
+    expect(lines.map((line) => [line["trace_id"], line["span_id"]])).toEqual(spans.map(({ spanId }) => [trace, spanId]));
+    expect(store.raw()).not.toContain("example.com");
   });
 });

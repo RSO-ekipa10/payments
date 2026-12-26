@@ -5,12 +5,14 @@ import * as protoLoader from "@grpc/proto-loader";
 import { AMOUNT_MAX, AMOUNT_MIN, isValidAmount } from "../../domain/amount.js";
 import type { DebitOutcome, DebitRequest, Trading } from "../../usecases/ports.js";
 import { FailedCall, retryAfterMs } from "../http/resilience.js";
+import { callInTrace } from "../tracing/grpc.js";
 import { DebitPolicy } from "./debit-policy.js";
 import type { DebitPolicySettings } from "./debit-policy.js";
 
 /** The copy of trading's contract, read at start: three levels up from src/adapters/trading and dist/adapters/trading alike. */
 const PROTO_FILE = fileURLToPath(new URL("../../../contracts/external/trading-debit.proto", import.meta.url));
 const SERVICE = "chance.trading.v1.Debits";
+const METHOD = "DebitCredits";
 
 const CHANNEL_OPTIONS: ChannelOptions = {
   // The debit policy repeats the calls; repeats of the library would multiply with its attempts.
@@ -51,8 +53,8 @@ type DebitCredits = MethodDefinition<DebitRequestMessage, DebitReplyMessage>;
 function loadDebitCredits(): DebitCredits {
   const service = protoLoader.loadSync(PROTO_FILE, { keepCase: true, enums: String, defaults: true })[SERVICE];
   // A message has `format`; a service is the map of its methods.
-  const method = service === undefined || "format" in service ? undefined : service["DebitCredits"];
-  if (method === undefined) throw new Error(`${PROTO_FILE} has no ${SERVICE}/DebitCredits`);
+  const method = service === undefined || "format" in service ? undefined : service[METHOD];
+  if (method === undefined) throw new Error(`${PROTO_FILE} has no ${SERVICE}/${METHOD}`);
   return method as DebitCredits;
 }
 
@@ -69,6 +71,8 @@ const TEMPORARY: ReadonlySet<status> = new Set([
 /** A call that ended with another status than OK. `problem` is trading's own code for it; the library's statuses have none. */
 class UnexpectedGrpcStatus extends FailedCall {
   readonly status: status;
+  /** The status by name, for the traces. */
+  readonly code: string;
   readonly problem: string | null;
 
   constructor({ code, details, metadata }: ServiceError) {
@@ -77,6 +81,7 @@ class UnexpectedGrpcStatus extends FailedCall {
     super(`${status[code]}${problem === null ? "" : ` ${problem}`}: ${details.slice(0, 200)}`, TEMPORARY.has(code), retryAfterMs({ get: trailer }));
     this.name = "UnexpectedGrpcStatus";
     this.status = code;
+    this.code = status[code];
     this.problem = problem;
   }
 }
@@ -140,14 +145,17 @@ export class TradingGrpcClient implements Trading {
     // The deadline ends the call at both ends, so the timeout of the attempt has nothing left to cancel.
     const options = { deadline: Date.now() + this.timeoutMs };
     const { client } = this;
-    return new Promise((resolve, reject) => {
-      client.makeUnaryRequest(path, requestSerialize, responseDeserialize, message, metadata, options, (error, reply) => {
-        if (error === null) return resolve(reply);
-        const failure = new UnexpectedGrpcStatus(error);
-        if (lostConnection(failure)) this.replaceUnconnected(client);
-        reject(failure);
+    const call = (ended: (code: status) => void) =>
+      new Promise<DebitReplyMessage | undefined>((resolve, reject) => {
+        client.makeUnaryRequest(path, requestSerialize, responseDeserialize, message, metadata, options, (error, reply) => {
+          ended(error === null ? status.OK : error.code);
+          if (error === null) return resolve(reply);
+          const failure = new UnexpectedGrpcStatus(error);
+          if (lostConnection(failure)) this.replaceUnconnected(client);
+          reject(failure);
+        });
       });
-    });
+    return callInTrace({ service: SERVICE, method: METHOD, metadata }, call);
   }
 
   /**

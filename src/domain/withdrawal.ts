@@ -56,6 +56,8 @@ export interface Withdrawal {
   requestHash: string;
   /** The correlation id of the request that made it: the debit and the event that ends it carry it too; null on older rows. */
   correlationId: string | null;
+  /** The trace of that request, which the jobs go on with; null without one. */
+  traceparent: string | null;
   /** Only when rejected, failed or refunded. */
   reason: WithdrawalReason | null;
   /** The provider's payout, once one was created. */
@@ -87,12 +89,14 @@ export interface NewWithdrawal {
   idempotencyKey: string;
   requestHash: string;
   correlationId: string;
+  traceparent?: string | null;
   now: Date;
 }
 
-export function newWithdrawal({ amount, now, ...fields }: NewWithdrawal): Withdrawal {
+export function newWithdrawal({ amount, now, traceparent = null, ...fields }: NewWithdrawal): Withdrawal {
   return {
     ...fields,
+    traceparent,
     amount: parseAmount(amount),
     status: "requested",
     reason: null,

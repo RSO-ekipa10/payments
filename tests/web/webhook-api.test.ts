@@ -1,4 +1,3 @@
-import { Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { webhookSignature } from "../../src/domain/webhook-signature.js";
 import { createLogger } from "../../src/logger.js";
@@ -125,7 +124,7 @@ describe("POST /v1/webhooks/payment-provider", () => {
   it("refuses every webhook when no secret is set", async () => {
     const core = createCore();
     const app = buildApp({
-      logger: createLogger("silent", new Writable({ write: (_chunk, _encoding, done) => done() })),
+      logger: createLogger("silent", "test"),
       auth: { issuer: "i", audience: "a", getKey: () => Promise.reject(new Error("unused")), rolesClaim: "roles", tenantClaim: "organization" },
       health: { ping: () => Promise.resolve(), isDraining: () => false },
       load: NEVER_BUSY,
