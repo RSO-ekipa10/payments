@@ -182,8 +182,9 @@ describe("mapping of use-case errors to problems", () => {
     expect(response.body).toMatchObject({ type: "urn:chance:problem:provider-unavailable", code: "provider_unavailable", status: 503 });
   });
 
-  it("maps Conflict to 409, NotFound to 404 and ValidationFailed to 400 with its fields", async () => {
-    expect((await call("/_probe/conflict", token)).body).toMatchObject({ status: 409, code: "idempotency_key_reused" });
+  it("maps Conflict to 409, a reused key to 422, NotFound to 404 and ValidationFailed to 400 with its fields", async () => {
+    expect((await call("/_probe/conflict", token)).body).toMatchObject({ status: 409, code: "already_settled" });
+    expect((await call("/_probe/reused", token)).body).toMatchObject({ status: 422, title: "Unprocessable Entity", code: "idempotency_key_reused" });
     expect((await call("/_probe/not-found", token)).body).toMatchObject({ status: 404, code: "deposit_not_found" });
     const invalid = await call("/_probe/invalid", token);
     expect(invalid.status).toBe(400);

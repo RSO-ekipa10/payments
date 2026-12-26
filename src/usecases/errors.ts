@@ -2,7 +2,7 @@ import { DomainError } from "../domain/errors.js";
 import type { FlagName } from "./flags.js";
 
 // Errors of the use cases, free of any transport. Only src/web turns them into HTTP status codes.
-export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unavailable";
+export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unprocessable" | "unavailable";
 
 export interface FieldError {
   field: string;
@@ -38,6 +38,13 @@ export class NotFound extends UseCaseError {
 export class Conflict extends UseCaseError {
   constructor(code: string, message: string) {
     super("conflict", code, message);
+  }
+}
+
+/** The Idempotency-Key came before with another body. No retry helps, unlike a conflict that may pass. */
+export class IdempotencyKeyReused extends UseCaseError {
+  constructor() {
+    super("unprocessable", "idempotency_key_reused", "The Idempotency-Key was used before with another request body");
   }
 }
 

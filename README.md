@@ -30,7 +30,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers |
 
 - Both `POST`s need an `Idempotency-Key` header (1 to 255 of `A-Z a-z 0-9 . _ : -`). The same key and body answer
-  with what the first call made, as it is now; the same key with another body is `409` `idempotency_key_reused`.
+  with what the first call made, as it is now; the same key with another body is `422` `idempotency_key_reused`.
 - `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
   reached or has too many of our calls: the deposit then waits, and the same key finishes it. The payment page sends the
   buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.

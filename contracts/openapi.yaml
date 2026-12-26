@@ -13,7 +13,7 @@ info:
       same here, in the database, in the events, in the debit call and towards the provider. There is no conversion and
       no currency field; the provider is always called in `EUR`.
     - `POST /v1/deposits` and `POST /v1/withdrawals` need an `Idempotency-Key`. The same key with the same body from the
-      same user answers with the resource the first call made; the same key with another body answers `409`
+      same user answers with the resource the first call made; the same key with another body answers `422`
       `idempotency_key_reused`.
     - The return addresses of the checkout page (`successUrl`, `cancelUrl`) are fixed by the service's configuration.
       A request cannot set them: a body with any field besides `amount` is a `400`.
@@ -119,12 +119,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/IdempotencyKeyReused'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -304,40 +304,30 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: |
-            Rejected for too few credits (`insufficient_credits`, with `withdrawalId`), or the Idempotency-Key came with
-            another body before (`idempotency_key_reused`)
+          description: Rejected for too few credits (code `insufficient_credits`, with `withdrawalId`)
           headers:
             Location:
-              description: The status link of the rejected withdrawal (`insufficient_credits` only)
+              description: The status link of the rejected withdrawal
               schema:
                 type: string
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RejectedWithdrawalProblem'
-              examples:
-                insufficient_credits:
-                  value:
-                    type: urn:chance:problem:insufficient-credits
-                    title: Conflict
-                    status: 409
-                    detail: The user has too few credits for this withdrawal
-                    instance: /v1/withdrawals
-                    code: insufficient_credits
-                    withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
-                idempotency_key_reused:
-                  value:
-                    type: urn:chance:problem:idempotency-key-reused
-                    title: Conflict
-                    status: 409
-                    detail: The Idempotency-Key was used before with another request body
-                    instance: /v1/withdrawals
-                    code: idempotency_key_reused
+              example:
+                type: urn:chance:problem:insufficient-credits
+                title: Conflict
+                status: 409
+                detail: The user has too few credits for this withdrawal
+                instance: /v1/withdrawals
+                code: insufficient_credits
+                withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -623,15 +613,17 @@ components:
             instance: /v1/deposits/01a313b1-8ca0-7f82-b9de-4cbbb6f56086-01a313b1-8ca0-7f82-b9de-4cbbb6f56086-01a313b1-8ca0-7f82-b9de-4cbbb6f56086
             code: uri_too_long
     IdempotencyKeyReused:
-      description: The Idempotency-Key came with another body before (code `idempotency_key_reused`)
+      description: |
+        The Idempotency-Key came with another body before (code `idempotency_key_reused`). Nothing happened, and no
+        repeat of this request will be answered otherwise; another body needs a key of its own.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
           example:
             type: urn:chance:problem:idempotency-key-reused
-            title: Conflict
-            status: 409
+            title: Unprocessable Entity
+            status: 422
             detail: The Idempotency-Key was used before with another request body
             instance: /v1/deposits
             code: idempotency_key_reused
@@ -806,7 +798,7 @@ components:
             withdrawalId:
               type: string
               format: uuid
-              description: Present for `insufficient_credits` and `trading_unavailable`, absent for `idempotency_key_reused`
+              description: Present for `insufficient_credits` and `trading_unavailable`
     Health:
       type: object
       required: [status]

@@ -123,8 +123,8 @@ try {
   const repeat = await call("POST", "/v1/deposits", { body: { amount: 2500 }, key: depositKey });
   const reused = await call("POST", "/v1/deposits", { body: { amount: 2501 }, key: depositKey });
   expect(repeat.status === 200 && repeat.body.id === deposit.id, "the same key and body answer the same deposit");
-  expect(reused.status === 409, "the same key with another body is a 409");
-  say("deposit", "same key and body: 200 and the same deposit; another body: 409");
+  expect(reused.status === 422, "the same key with another body is a 422");
+  say("deposit", "same key and body: 200 and the same deposit; another body: 422");
 
   await writeFile(FLAGS_FILE, flagsPaused());
   const refused = await newDeposit(503);

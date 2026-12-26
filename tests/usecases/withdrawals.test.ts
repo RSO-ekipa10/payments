@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deferDebit, markDebited } from "../../src/domain/withdrawal.js";
 import type { DebitOutcome, DebitRequest } from "../../src/usecases/ports.js";
-import { Conflict, InsufficientCredits, NotFound, TenantNotReady, TradingUnavailable, ValidationFailed } from "../../src/usecases/errors.js";
+import { IdempotencyKeyReused, InsufficientCredits, NotFound, TenantNotReady, TradingUnavailable, ValidationFailed } from "../../src/usecases/errors.js";
 import { retryDebits } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, getWithdrawal, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
@@ -178,7 +178,7 @@ describe("requestWithdrawal", () => {
     const saga = await setupSaga();
     await requestWithdrawal(saga.deps, tenantCaller(), request("mine", 300));
 
-    await expect(requestWithdrawal(saga.deps, tenantCaller(), request("mine", 301))).rejects.toBeInstanceOf(Conflict);
+    await expect(requestWithdrawal(saga.deps, tenantCaller(), request("mine", 301))).rejects.toBeInstanceOf(IdempotencyKeyReused);
     expect((await requestWithdrawal(saga.deps, tenantCaller("user-2"), request("mine", 301))).created).toBe(true);
   });
 

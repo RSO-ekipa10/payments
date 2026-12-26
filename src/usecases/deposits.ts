@@ -3,7 +3,7 @@ import { attachCheckoutSession, deferDepositCheck, failDeposit, newDeposit, succ
 import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
 import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
-import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
+import { IdempotencyKeyReused, NotFound, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, DepositOutcome, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
@@ -23,11 +23,11 @@ export interface DepositResult {
   created: boolean;
 }
 
-/** The deposit an earlier call with this key made; the same key with another body is a conflict. */
+/** The deposit an earlier call with this key made; the same key with another body is refused. */
 async function earlierDeposit(repos: TenantRepositories, caller: TenantCaller, key: string, hash: string): Promise<Deposit | null> {
   const earlier = await repos.deposits.findByIdempotencyKey(caller.userId, key);
   if (earlier !== null && earlier.requestHash !== hash) {
-    throw new Conflict("idempotency_key_reused", "The Idempotency-Key was used before with another request body");
+    throw new IdempotencyKeyReused();
   }
   return earlier;
 }

@@ -13,7 +13,7 @@ import type { FlagName } from "../../src/usecases/flags.js";
 import type { Caller, Clock, DepositOutcome, FeatureFlags, FlagSubject, IdGenerator, Logger, MoneyCounters, PaymentsDeps, RuntimeSettings, WithdrawalOutcome } from "../../src/usecases/ports.js";
 import type { TenantCaller } from "../../src/usecases/support.js";
 import { parseAmount } from "../../src/domain/amount.js";
-import { Conflict, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
+import { Conflict, IdempotencyKeyReused, NotFound, Unavailable, ValidationFailed, guardDomain } from "../../src/usecases/errors.js";
 import { authenticate, requireAuth, tenantUserOf } from "../../src/web/auth.js";
 import type { AuthOptions } from "../../src/web/auth.js";
 import { buildApp } from "../../src/web/app.js";
@@ -139,7 +139,10 @@ export function addProbeRoutes(app: FastifyInstance, auth: AuthOptions): void {
     throw new Unavailable("provider_unavailable", "The payment provider is down", 7);
   });
   app.get("/_probe/conflict", { onRequest }, () => {
-    throw new Conflict("idempotency_key_reused", "The key was used with another body");
+    throw new Conflict("already_settled", "The deposit is settled already");
+  });
+  app.get("/_probe/reused", { onRequest }, () => {
+    throw new IdempotencyKeyReused();
   });
   app.get("/_probe/not-found", { onRequest }, () => {
     throw new NotFound("deposit_not_found", "Deposit not found");
