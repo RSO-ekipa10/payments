@@ -214,9 +214,14 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 
 The migrations run at start under an advisory lock: the shared ones once, then the tenant ones in every schema the
 registry lists, so no tenant's schema falls behind. A file waits no longer than 2 s for a table that the version before
-still works with, because everybody else at that table waits behind it; the start then tries again. A new tenant's schema is made and migrated in the transaction that
-records its `TenantCreated` in the inbox. One function picks a tenant's schema (`tenant-scope.ts`); until a tenant
-has one, its requests answer `503` with `Retry-After`.
+still works with, because everybody else at that table waits behind it; the start then tries again. A registered tenant
+whose schema is gone gets no empty one, since the loss has to show: an error in the log names it. What fails for one
+tenant holds up no other.
+
+A new tenant's schema is made and migrated in the transaction that records its `TenantCreated` in the inbox. During an
+update that may be the version before, which does not know the newest files, so all schemas are looked through again 30 s,
+2 min and 10 min after the start (`schema-recheck.ts`). One function picks a tenant's schema (`tenant-scope.ts`); until a
+tenant has one, its requests answer `503` with `Retry-After`.
 
 ## Configuration
 

@@ -14,8 +14,9 @@ import { registerOutboxAge } from "./adapters/metrics/outbox-age.js";
 import { NatsEventConsumer } from "./adapters/nats/nats-event-consumer.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
-import { runMigrations } from "./adapters/postgres/migrate.js";
+import { MIGRATIONS_DIRS, runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createMigrationPool, createPool } from "./adapters/postgres/postgres-store.js";
+import { SchemaRecheck } from "./adapters/postgres/schema-recheck.js";
 import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
@@ -107,11 +108,16 @@ async function main(): Promise<void> {
   // Adapters. Without a database (local only) everything stays in memory.
   let store: Store;
   let pool: pg.Pool | null = null;
+  let recheck: SchemaRecheck | null = null;
   if (config.databaseUrl !== null) {
     pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
     traceDatabase(pool);
     await migrate(config.databaseUrl, logger);
+    // On the ordinary pool: its limits end a look that hangs, and the login has no connection to spare during an update.
+    const connections = pool;
+    recheck = new SchemaRecheck((signal) => runMigrations(connections, logger, MIGRATIONS_DIRS, signal), logger);
+    recheck.start();
     store = new PostgresStore(pool, logger);
   } else {
     logger.warn({}, "DATABASE_URL is not set: all data stays in memory (APP_ENV=local)");
@@ -246,6 +252,7 @@ async function main(): Promise<void> {
     {
       drain: () => {
         shuttingDown = true;
+        recheck?.cancel();
       },
       // The API first: a scrape that comes while it closes still reads the requests that were in flight.
       closeServer: async () => {
@@ -265,6 +272,7 @@ async function main(): Promise<void> {
         await nats?.close();
       },
       closeDatabase: async () => {
+        await recheck?.stop();
         await pool?.end();
       },
       sendTraces: () => tracing.stop(),

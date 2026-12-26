@@ -4,6 +4,7 @@ import { status } from "@grpc/grpc-js";
 import type pg from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as MigrateModule from "../src/adapters/postgres/migrate.js";
+import type * as RecheckModule from "../src/adapters/postgres/schema-recheck.js";
 import { webhookSignature } from "../src/domain/webhook-signature.js";
 import type * as LoggerModule from "../src/logger.js";
 import { FakeNats } from "./support/fake-nats.js";
@@ -23,7 +24,7 @@ import { Wire } from "./support/wire.js";
 // service really uses them, with the settings it was given, and that no money gets stuck between two of them. No Docker:
 // the neighbours are small servers on local ports, and the migrations, which need a real database, are left out.
 
-const seen = vi.hoisted(() => ({ migrationPools: [] as pg.Pool[], failingMigrations: 0, logs: [] as Record<string, unknown>[] }));
+const seen = vi.hoisted(() => ({ migrationPools: [] as pg.Pool[], failingMigrations: 0, rechecks: [] as { at: string; look: (signal: AbortSignal) => Promise<unknown> }[], logs: [] as Record<string, unknown>[] }));
 
 vi.mock("../src/adapters/postgres/migrate.js", async (original) => ({
   ...(await original<typeof MigrateModule>()),
@@ -32,6 +33,32 @@ vi.mock("../src/adapters/postgres/migrate.js", async (original) => ({
     return seen.migrationPools.length <= seen.failingMigrations ? Promise.reject(new Error("the database system is starting up")) : Promise.resolve();
   },
 }));
+
+// Its first look is due after half a minute, so the tests look themselves.
+vi.mock("../src/adapters/postgres/schema-recheck.js", async (original) => {
+  const { SchemaRecheck, ...rest } = await original<typeof RecheckModule>();
+  class Recorded extends SchemaRecheck {
+    private readonly it: { at: string; look: (signal: AbortSignal) => Promise<unknown> };
+    constructor(...[migrate, logger]: ConstructorParameters<typeof SchemaRecheck>) {
+      super(migrate, logger);
+      this.it = { at: "made", look: migrate };
+      seen.rechecks.push(this.it);
+    }
+    override start(): void {
+      this.it.at = "started";
+      super.start();
+    }
+    override cancel(): void {
+      this.it.at = "cancelled";
+      super.cancel();
+    }
+    override async stop(): Promise<void> {
+      await super.stop();
+      this.it.at = "stopped";
+    }
+  }
+  return { ...rest, SchemaRecheck: Recorded };
+});
 
 vi.mock("../src/logger.js", async (original) => {
   const { createLogger } = await original<typeof LoggerModule>();
@@ -194,7 +221,7 @@ describe("the running service while its neighbours fail", () => {
   });
   beforeEach(async () => {
     exits.length = 0;
-    Object.assign(seen, { migrationPools: [], failingMigrations: 0, logs: [] });
+    Object.assign(seen, { migrationPools: [], failingMigrations: 0, rechecks: [], logs: [] });
     vi.spyOn(process, "exit").mockImplementation((code) => {
       exits.push(code);
       return undefined as never;
@@ -328,6 +355,23 @@ describe("the running service while its neighbours fail", () => {
     expect(pool?.options).not.toHaveProperty("statement_timeout");
     expect(pool?.options).not.toHaveProperty("query_timeout");
     expect(pool?.ended).toBe(true);
+  });
+
+  it("looks through the schemas again after its start, on a connection with limits, until it is told to stop", async () => {
+    const postgres = await database();
+    const { stop } = await start({ ...postgres.settings, SHUTDOWN_DELAY_MS: "300" });
+    const [recheck] = seen.rechecks;
+    expect(recheck?.at).toBe("started");
+
+    await recheck?.look(new AbortController().signal);
+    expect(seen.migrationPools).toHaveLength(2);
+    expect(seen.migrationPools[1]?.options).toMatchObject({ statement_timeout: 5000, query_timeout: 6000 });
+
+    const stopped = stop();
+    expect(recheck?.at).toBe("cancelled");
+    await stopped;
+    cleanups.pop();
+    expect(recheck?.at).toBe("stopped");
   });
 
   it("purges what is older than STREAM_MAX_AGE_DAYS, and the ids of handled events a day later", async () => {

@@ -267,6 +267,70 @@ describe("tenant schemas", () => {
   });
 });
 
+describe("while an update runs two versions", () => {
+  const older = () => ({ shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
+  const read = (id: string) => new PostgresStore(pool, logger).tenantTransaction(id, ({ deposits }) => deposits.findByIdempotencyKey("user-1", "none"));
+
+  it("a tenant whose schema the older one has made works with the newer one from its next look on", async () => {
+    const id = tenant(20);
+    await runMigrations(pool, logger);
+    await migrateTenantSchema(pool, id, NOW, logger, older());
+    await expect(read(id)).rejects.toMatchObject({ code: "42703" });
+
+    const report = await runMigrations(pool, logger);
+
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql"]);
+    await expect(read(id)).resolves.toBeNull();
+  });
+
+  it("a registered tenant whose schema is gone, or half restored, gets no empty one: that is logged, and the others are migrated", async () => {
+    const [lost, half, behind] = [tenant(21), tenant(22), tenant(23)];
+    for (const id of [lost, half]) {
+      await migrateTenantSchema(pool, id, NOW, logger);
+      await pool.query(`DROP SCHEMA "${tenantSchemaName(id)}" CASCADE`);
+    }
+    await pool.query(`CREATE SCHEMA "${tenantSchemaName(half)}"`);
+    await migrateTenantSchema(pool, behind, NOW, logger, older());
+    const lines = new RecordingLogger();
+    try {
+      const report = await runMigrations(pool, lines);
+
+      expect(report.tenants).toEqual({ [tenantSchemaName(behind)]: ["002_correlation_id.sql", "003_traceparent.sql"] });
+      expect(await schemaExists(tenantSchemaName(lost))).toBe(false);
+      expect(await tables(tenantSchemaName(half))).toEqual([]);
+      expect(lines.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([lost, half].map((id) => ({ schema: tenantSchemaName(id) })));
+    } finally {
+      await pool.query("DELETE FROM shared.tenant_registry WHERE tenant_id = ANY($1)", [[lost, half]]);
+    }
+  });
+
+  it("what fails for one tenant fails the run, but only after the others had their turn", async () => {
+    const [busy, behind] = [tenant(24), tenant(25)];
+    for (const id of [busy, behind]) await migrateTenantSchema(pool, id, NOW, logger, older());
+    const user = await pool.connect();
+    try {
+      await user.query("BEGIN");
+      await user.query(`LOCK TABLE "${tenantSchemaName(busy)}".deposits IN ACCESS SHARE MODE`);
+
+      await expect(runMigrations(pool, logger)).rejects.toMatchObject({ code: "55P03" });
+
+      await expect(read(behind)).resolves.toBeNull();
+      await user.query("ROLLBACK");
+    } finally {
+      user.release();
+    }
+    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(busy)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
+  });
+
+  it("a run that is told to end leaves the rest for another", async () => {
+    const id = tenant(26);
+    await migrateTenantSchema(pool, id, NOW, logger, older());
+
+    await expect(runMigrations(pool, logger, MIGRATIONS_DIRS, AbortSignal.abort())).resolves.toEqual({ shared: [], tenants: {} });
+    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(id)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
+  });
+});
+
 describe("the tenant tables' constraints", () => {
   it("take amounts from 1 to 1 000 000 only", async () => {
     await inTenant(tenant(1), async (client) => {
