@@ -144,6 +144,37 @@ describe("the shared migrations", () => {
     }
   });
 
+  it("leave a table alone that is in use for more than two seconds, let its writers through, and change it at the next try", async () => {
+    await pool.query("CREATE DATABASE busy_table");
+    const uri = new URL(container.getConnectionUri());
+    uri.pathname = "/busy_table";
+    const busy = createPool(uri.toString(), 3);
+    const folder = await mkdtemp(join(tmpdir(), "payments-busy-"));
+    try {
+      await runMigrations(busy, logger);
+      await writeFile(join(folder, "900_probe.sql"), "ALTER TABLE shared.outbox ADD COLUMN probe integer;\n");
+      const newer = { shared: pathToFileURL(`${folder}/`), tenant: pathToFileURL(`${folder}/`) };
+      const user = await busy.connect();
+      try {
+        // The version before, in the middle of its work.
+        await user.query("BEGIN");
+        await user.query("LOCK TABLE shared.outbox IN ROW EXCLUSIVE MODE");
+        const refused = expect(runMigrations(busy, logger, newer)).rejects.toMatchObject({ code: "55P03" });
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        // Behind the ALTER, and still within the limit of its statement.
+        await busy.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, 'a', 'chance.payments.Probe', 'probe', '{}', $2)", [tenant(1), NOW]);
+        await refused;
+        await user.query("COMMIT");
+      } finally {
+        user.release();
+      }
+      await expect(runMigrations(busy, logger, newer)).resolves.toEqual({ shared: ["900_probe.sql"], tenants: {} });
+    } finally {
+      await busy.end();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it("guard the registry: the schema name must be the one of the id", async () => {
     const id = tenant(90);
     const insert = (schema: string) => pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [id, schema, NOW]);
@@ -233,6 +264,70 @@ describe("tenant schemas", () => {
       expect(await depositAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
       expect(await withdrawalAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
     });
+  });
+});
+
+describe("while an update runs two versions", () => {
+  const older = () => ({ shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
+  const read = (id: string) => new PostgresStore(pool, logger).tenantTransaction(id, ({ deposits }) => deposits.findByIdempotencyKey("user-1", "none"));
+
+  it("a tenant whose schema the older one has made works with the newer one from its next look on", async () => {
+    const id = tenant(20);
+    await runMigrations(pool, logger);
+    await migrateTenantSchema(pool, id, NOW, logger, older());
+    await expect(read(id)).rejects.toMatchObject({ code: "42703" });
+
+    const report = await runMigrations(pool, logger);
+
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql"]);
+    await expect(read(id)).resolves.toBeNull();
+  });
+
+  it("a registered tenant whose schema is gone, or half restored, gets no empty one: that is logged, and the others are migrated", async () => {
+    const [lost, half, behind] = [tenant(21), tenant(22), tenant(23)];
+    for (const id of [lost, half]) {
+      await migrateTenantSchema(pool, id, NOW, logger);
+      await pool.query(`DROP SCHEMA "${tenantSchemaName(id)}" CASCADE`);
+    }
+    await pool.query(`CREATE SCHEMA "${tenantSchemaName(half)}"`);
+    await migrateTenantSchema(pool, behind, NOW, logger, older());
+    const lines = new RecordingLogger();
+    try {
+      const report = await runMigrations(pool, lines);
+
+      expect(report.tenants).toEqual({ [tenantSchemaName(behind)]: ["002_correlation_id.sql", "003_traceparent.sql"] });
+      expect(await schemaExists(tenantSchemaName(lost))).toBe(false);
+      expect(await tables(tenantSchemaName(half))).toEqual([]);
+      expect(lines.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([lost, half].map((id) => ({ schema: tenantSchemaName(id) })));
+    } finally {
+      await pool.query("DELETE FROM shared.tenant_registry WHERE tenant_id = ANY($1)", [[lost, half]]);
+    }
+  });
+
+  it("what fails for one tenant fails the run, but only after the others had their turn", async () => {
+    const [busy, behind] = [tenant(24), tenant(25)];
+    for (const id of [busy, behind]) await migrateTenantSchema(pool, id, NOW, logger, older());
+    const user = await pool.connect();
+    try {
+      await user.query("BEGIN");
+      await user.query(`LOCK TABLE "${tenantSchemaName(busy)}".deposits IN ACCESS SHARE MODE`);
+
+      await expect(runMigrations(pool, logger)).rejects.toMatchObject({ code: "55P03" });
+
+      await expect(read(behind)).resolves.toBeNull();
+      await user.query("ROLLBACK");
+    } finally {
+      user.release();
+    }
+    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(busy)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
+  });
+
+  it("a run that is told to end leaves the rest for another", async () => {
+    const id = tenant(26);
+    await migrateTenantSchema(pool, id, NOW, logger, older());
+
+    await expect(runMigrations(pool, logger, MIGRATIONS_DIRS, AbortSignal.abort())).resolves.toEqual({ shared: [], tenants: {} });
+    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(id)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
   });
 });
 

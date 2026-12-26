@@ -213,9 +213,15 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 | `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |
 
 The migrations run at start under an advisory lock: the shared ones once, then the tenant ones in every schema the
-registry lists, so no tenant's schema falls behind. A new tenant's schema is made and migrated in the transaction that
-records its `TenantCreated` in the inbox. One function picks a tenant's schema (`tenant-scope.ts`); until a tenant
-has one, its requests answer `503` with `Retry-After`.
+registry lists, so no tenant's schema falls behind. A file waits no longer than 2 s for a table that the version before
+still works with, because everybody else at that table waits behind it; the start then tries again. A registered tenant
+whose schema is gone gets no empty one, since the loss has to show: an error in the log names it. What fails for one
+tenant holds up no other.
+
+A new tenant's schema is made and migrated in the transaction that records its `TenantCreated` in the inbox. During an
+update that may be the version before, which does not know the newest files, so all schemas are looked through again 30 s,
+2 min and 10 min after the start (`schema-recheck.ts`). One function picks a tenant's schema (`tenant-scope.ts`); until a
+tenant has one, its requests answer `503` with `Retry-After`.
 
 ## Configuration
 
@@ -231,7 +237,7 @@ then keeps data in memory and logs events.
 | `SERVICE_VERSION` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces (`unknown`). The image sets it itself, from its build argument `VERSION` (the commit) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent (see "Traces") |
 | `DATABASE_URL`, `DATABASE_POOL_MAX` | URL: yes | PostgreSQL of the service, and the connections in its pool (5; 1 to 50) |
-| `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have no limit, and a new tenant's schema waits for them for up to 50 s |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have none, except that a file waits no longer than 2 s for a table; a new tenant's schema waits for them for up to 50 s |
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
 | `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | no | How many of those may belong to one organization; one more is answered `429` (half of them; 1 to `MAX_REQUESTS_IN_FLIGHT`) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
@@ -317,7 +323,7 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 | Series | Type | Labels |
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
-| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | `method`, `route`, `status_code`; no `tenant`, since each combination is 14 series and anybody can create a tenant |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
 | `db_pool_waiting_clients` | gauge | none |
 | `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
