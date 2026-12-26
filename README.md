@@ -381,6 +381,7 @@ service of the platform.
 |---|---|---|
 | `POST /v1/withdrawals` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
 | `POST payment-provider` | each attempt of an HTTP call: to the provider, to Keycloak, to trading over REST | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `chance.trading.v1.Debits/DebitCredits` | each attempt of a debit over gRPC | `rpc.system`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code` |
 | `INSERT deposits`, `SELECT set_config`, `COMMIT` | each statement: what it does and to which table, or which function it calls | `db.system.name`, `db.operation.name`, `db.collection.name` |
 | `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
 | `publish si.chance.payments.DepositSucceeded.v1` | each attempt to publish an event, in the trace of the work that wrote it | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
@@ -389,6 +390,9 @@ service of the platform.
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to the next service, so payments leaves no hole between two others.
+- **The debit** carries the trace on to trading over both transports, as a header or in the call's metadata; the proto and
+  the message know nothing of it. Trading's refusal for too few credits is a call that failed (`409`,
+  `FAILED_PRECONDITION`), and the request it belongs to is not.
 - **The provider's webhook** continues the trace that its request brings, like any other request.
 - **Through the outbox.** The table keeps the `traceparent` of the work that wrote the event, and the relay publishes the
   event in that trace, whenever it gets to it. The message has a `traceparent` of its own as a header beside
