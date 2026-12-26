@@ -315,10 +315,9 @@ reads it as `false` without them, and the chart refuses that, like any flag, var
 
 ## Metrics
 
-The service counts and times every request it answers: rate, errors and duration of the HTTP API in the Prometheus
-text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
-reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
-(prom-client 15).
+The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format.
+The names, the labels and the port are the same in every Node service of the platform, so one dashboard reads them
+all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts) (prom-client 15).
 
 | Series | Type | Labels |
 |---|---|---|
@@ -333,13 +332,18 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
   The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts before the API does
   and closes after it. Every service has the same default, so two of them started on one machine need different
   ports.
-- **`route`** is the route's template (`/v1/deposits/:id`), or `unmatched` for a path no route matches. The id of a
-  deposit or withdrawal never becomes a label value, so the number of series stays bounded.
+- **`route`** is the route's template (`/v1/deposits/:id`), or `unmatched` for a path no route matches and for the
+  `400` and `414` that Fastify answers before it looks for a route: a URL that does not decode, an id over 100
+  characters. Those two have a duration of 0 and no tenant. The id of a deposit or withdrawal never becomes a label
+  value, so the number of series stays bounded.
 - **`tenant`** is the tenant of the token the service verified, or `none`: no token, a token that was turned down, or
   one that names no organization. The provider's webhook is `none` as well, also when it settles a tenant's deposit:
   its proof is a signature, not a user's token. The label is never read from a header or the body.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
   of its answer, the token check included.
+- **`499`** is a request whose connection closed before its answer was complete, with the time until then: the user
+  closed the page, or the gateway or the provider stopped waiting. The work goes on: a deposit whose client is gone is
+  made all the same, and a repeat with the same `Idempotency-Key` gets it.
 - **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
   above 0 mean that requests and jobs queue for a connection: the pool is the bottleneck, too small or its
   connections held too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.

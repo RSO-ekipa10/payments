@@ -112,6 +112,16 @@ describe("the request metrics of payments", () => {
     expect(await counted({ method: "GET", route: UNMATCHED_ROUTE, status_code: "404", tenant: NO_TENANT })).toBe(1);
   });
 
+  it.each([
+    ["does not decode", "/v1/deposits/%zz", 400],
+    ["has too long an id", `/v1/withdrawals/${"9".repeat(101)}`, 414],
+  ])("counts a URL that %s as unmatched and of no tenant, whoever asks: Fastify refuses it before any check", async (_case, url, status) => {
+    expect((await h.app.inject({ method: "GET", url, headers: await h.bearer(trader) })).statusCode).toBe(status);
+
+    expect(await counted({ method: "GET", route: UNMATCHED_ROUTE, status_code: String(status), tenant: NO_TENANT })).toBe(1);
+    expect(await counted({ method: "GET", status_code: String(status) })).toBe(1);
+  });
+
   it("answers the same when nothing records", async () => {
     const plain = await createHarness();
 
