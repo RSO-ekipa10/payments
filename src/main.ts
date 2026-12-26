@@ -29,7 +29,7 @@ import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
 import { ConfigError, FLAGS_FILE_NAME, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { CONSUMED_EVENTS } from "./domain/events.js";
 import { createLogger } from "./logger.js";
-import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { createShutdown, exitWhileStarting, registerShutdownSignals } from "./shutdown.js";
 import { createUseCases } from "./usecases/application.js";
 import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "./usecases/consumers.js";
 import { FLAG_DEFAULTS } from "./usecases/flags.js";
@@ -77,6 +77,7 @@ async function main(): Promise<void> {
     throw error;
   }
   const logger = createLogger(config.logLevel, config.version);
+  const started = exitWhileStarting(process, logger, (code) => process.exit(code));
   logger.info({ appEnv: config.appEnv }, "Starting payments");
   const tracing = await startTracing({
     service: "payments",
@@ -280,6 +281,7 @@ async function main(): Promise<void> {
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );
   registerShutdownSignals(process, shutdown);
+  started();
 }
 
 main().catch((error: unknown) => {
