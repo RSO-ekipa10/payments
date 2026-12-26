@@ -42,6 +42,9 @@ function header(message: JsMsg, name: string): string | null {
 
 const streamMissing = (error: unknown): boolean => error instanceof JetStreamApiError && error.apiError().err_code === JetStreamApiCodes.StreamNotFound;
 
+/** The broker answered and will not have the consumer as asked for. A 5xx only says that it cannot just now. */
+const isRefusal = (error: unknown): boolean => error instanceof JetStreamApiError && !streamMissing(error) && error.apiError().code < 500;
+
 /**
  * Durable JetStream consumers with an inbox behind them (ADR-053). Each runs in a loop of its own, so one that cannot start
  * (its stream does not exist yet, the broker refuses) holds back neither the others nor the service: it is logged and
@@ -54,6 +57,7 @@ export class NatsEventConsumer {
   private stopping = false;
   private loops: Promise<void>[] = [];
   private readonly reading = new Set<ConsumerMessages>();
+  private readonly outcomes = new Map<string, "read" | "refused">();
   private readonly sleepers = new Set<() => void>();
 
   constructor(
@@ -62,6 +66,14 @@ export class NatsEventConsumer {
     private readonly specs: readonly ConsumerSpec[],
     private readonly options: NatsEventConsumerOptions = {},
   ) {}
+
+  /**
+   * The durables that the broker refuses and that have not read since the start: something is wrong with this version, and it
+   * must not take over from one that reads. Once a consumer has read, it is no longer the version's fault.
+   */
+  refused(): string[] {
+    return this.specs.map(({ durable }) => durable).filter((durable) => this.outcomes.get(durable) === "refused");
+  }
 
   /** Starts a loop per consumer and returns; it never throws. */
   start(): void {
@@ -130,6 +142,7 @@ export class NatsEventConsumer {
         // stop() has already ended the others: this one began to read behind its back.
         if (this.stopping) messages.stop();
         failures = 0;
+        this.outcomes.set(spec.durable, "read");
         this.logger.info({ stream: spec.stream, durable: spec.durable, filter: spec.filterSubject }, "Consuming events");
         try {
           for await (const message of messages) {
@@ -155,6 +168,7 @@ export class NatsEventConsumer {
         }
       } catch (error) {
         failures += 1;
+        if (isRefusal(error) && this.outcomes.get(spec.durable) !== "read") this.outcomes.set(spec.durable, "refused");
         // A stream that does not exist yet is normal while its owner has not started: no stack trace for that.
         const fields = { stream: spec.stream, durable: spec.durable, attempt: failures };
         if (streamMissing(error)) this.logger.warn(fields, "The stream of a consumer does not exist yet; trying again");

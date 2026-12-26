@@ -43,7 +43,7 @@ beforeAll(async () => {
   app = buildApp({
     logger: createLogger("silent", "test"),
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey: keys.getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
-    health: { ping: () => store.ping(), isDraining: () => false },
+    health: { ping: () => store.ping(), isDraining: () => false, refusedConsumers: () => [] },
     useCases: createUseCases({ ...core.deps, store }),
     webhook: { secret: null, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
     load: NEVER_BUSY,

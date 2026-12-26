@@ -233,7 +233,7 @@ async function main(): Promise<void> {
       rolesClaim: config.auth.rolesClaim,
       tenantClaim: config.auth.tenantClaim,
     },
-    health: { ping: () => store.ping(), isDraining: () => shuttingDown },
+    health: { ping: () => store.ping(), isDraining: () => shuttingDown, refusedConsumers: () => consumer?.refused() ?? [] },
     useCases,
     webhook: { secret: config.provider?.webhookSecret ?? null, nowSeconds: () => Math.floor(Date.now() / 1000) },
   });

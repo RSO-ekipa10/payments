@@ -125,7 +125,7 @@ describe("the resolver of production against a local key server", () => {
     const app = buildApp({
       logger: createLogger("silent", "test"),
       auth,
-      health: { ping: () => Promise.resolve(), isDraining: () => false },
+      health: { ping: () => Promise.resolve(), isDraining: () => false, refusedConsumers: () => [] },
       load: NEVER_BUSY,
       useCases: createUseCases(createCore().deps),
       webhook: { secret: null, nowSeconds: () => 0 },

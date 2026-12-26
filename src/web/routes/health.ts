@@ -8,6 +8,8 @@ export interface HealthChecks {
   ping(): Promise<void>;
   /** True from the moment the process got SIGTERM: readiness then answers 503 while requests in flight finish. */
   isDraining(): boolean;
+  /** The event consumers that the broker has refused since the start (see NatsEventConsumer). */
+  refusedConsumers(): string[];
 }
 
 /** Kubernetes probes. No token needed; the gateway does not route them. */
@@ -18,10 +20,14 @@ export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks)
   // Up as soon as the service listens; migrations ran before the server started.
   app.get("/health/startup", options, () => ({ status: "up" }));
 
-  // Ready = the own database answers, nothing more: an outage of a dependency must not take this pod out. Not ready
-  // once shutting down, so the load balancer stops sending new requests before the server closes.
+  // Ready = the own database answers: an outage of a dependency, the broker too, must not take this pod out. A broker that
+  // is there and refuses this version's consumers is no outage: new organizations would get no schema and refunds would not
+  // arrive while the API looks well. Such a version never gets ready, and the one before goes on. Not ready either once
+  // shutting down, so the load balancer stops sending new requests before the server closes.
   app.get("/health/ready", options, async (request) => {
     if (checks.isDraining()) throw new HttpError(503, "shutting_down", "The service is shutting down");
+    const refused = checks.refusedConsumers();
+    if (refused.length > 0) throw new HttpError(503, "not_ready", `The broker refuses the consumers ${refused.join(", ")}`);
     try {
       await checks.ping();
     } catch (error) {

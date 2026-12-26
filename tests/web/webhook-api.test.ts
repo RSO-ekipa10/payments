@@ -126,7 +126,7 @@ describe("POST /v1/webhooks/payment-provider", () => {
     const app = buildApp({
       logger: createLogger("silent", "test"),
       auth: { issuer: "i", audience: "a", getKey: () => Promise.reject(new Error("unused")), rolesClaim: "roles", tenantClaim: "organization" },
-      health: { ping: () => Promise.resolve(), isDraining: () => false },
+      health: { ping: () => Promise.resolve(), isDraining: () => false, refusedConsumers: () => [] },
       load: NEVER_BUSY,
       useCases: createUseCases(core.deps),
       webhook: { secret: null, nowSeconds: () => 0 },

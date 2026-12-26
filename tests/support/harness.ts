@@ -171,7 +171,7 @@ export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
  * `metrics` and `tracing`, and takes the default number of requests at a time unless given `load`; it never refuses one
  * for a lagging event loop.
  */
-export async function createHarness(options: { probes?: boolean; logLevel?: string } & Pick<WebDeps, "metrics" | "tracing" | "load"> = {}) {
+export async function createHarness(options: { probes?: boolean; logLevel?: string; refusedConsumers?: string[] } & Pick<WebDeps, "metrics" | "tracing" | "load"> = {}) {
   const core = createCore();
   await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
@@ -194,7 +194,7 @@ export async function createHarness(options: { probes?: boolean; logLevel?: stri
   const app = buildApp({
     logger: createLogger(options.logLevel ?? "info", "test", sink),
     auth,
-    health: { ping: () => core.store.ping(), isDraining: () => draining },
+    health: { ping: () => core.store.ping(), isDraining: () => draining, refusedConsumers: () => options.refusedConsumers ?? [] },
     useCases: createUseCases(core.deps),
     webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
     metrics: options.metrics,
