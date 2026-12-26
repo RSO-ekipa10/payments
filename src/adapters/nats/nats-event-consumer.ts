@@ -111,13 +111,16 @@ export class NatsEventConsumer {
     while (!this.stopping) {
       try {
         const nc = await this.connect();
-        await (await jetstreamManager(nc)).consumers.add(spec.stream, {
+        // Not add(): it refuses a durable that a version before this one made with other settings, and then nothing is read.
+        await (await jetstreamManager(nc)).consumers.addOrUpdate(spec.stream, {
           durable_name: spec.durable,
           filter_subject: spec.filterSubject,
           ack_policy: AckPolicy.Explicit,
           deliver_policy: DeliverPolicy.All,
           ack_wait: nanos(ACK_WAIT_MS),
           max_deliver: -1,
+          // No limit: at the usual 1000, the waiting events of one tenant that cannot be stored would stop all others.
+          max_ack_pending: -1,
         });
         // abort_on_missing_resource: when the stream or the consumer is deleted underneath (its owner made the stream
         // again, an operator, lost broker storage), the iteration throws instead of waiting forever for a consumer nobody

@@ -322,6 +322,32 @@ describe("while an update runs two versions", () => {
     await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(busy)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
   });
 
+  it("a file that the driver gave up on while the server went on is not half applied by the next tenant's commit", async () => {
+    await pool.query("CREATE DATABASE slow_file");
+    const uri = new URL(container.getConnectionUri());
+    uri.pathname = "/slow_file";
+    const folder = await mkdtemp(join(tmpdir(), "payments-slow-"));
+    const [patient, impatient] = [createPool(uri.toString(), 2), createPool(uri.toString(), 1, 500)];
+    try {
+      await runMigrations(patient, logger);
+      const [slow, quick] = [tenant(27), tenant(28)];
+      for (const id of [slow, quick]) await migrateTenantSchema(patient, id, NOW, logger, older());
+      // Half a second for a statement and 1.5 s for the whole file, which takes 1.6 s.
+      const slowly = `SELECT pg_sleep(0.4) WHERE current_schema() = '${tenantSchemaName(slow)}';\n`;
+      await copyFile(join(tenantDir, "001_init.sql"), join(folder, "001_init.sql"));
+      await writeFile(join(folder, "901_slow.sql"), `CREATE TABLE slow (id integer);\n${slowly.repeat(4)}`);
+      const newer = { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${folder}/`) };
+
+      await expect(runMigrations(impatient, logger, newer)).rejects.toThrow("Query read timeout");
+
+      await expect(runMigrations(patient, logger, newer)).resolves.toMatchObject({ tenants: { [tenantSchemaName(slow)]: ["901_slow.sql"] } });
+      await expect(runMigrations(patient, logger, newer)).resolves.toEqual({ shared: [], tenants: {} });
+    } finally {
+      await Promise.all([patient.end(), impatient.end()]);
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it("a run that is told to end leaves the rest for another", async () => {
     const id = tenant(26);
     await migrateTenantSchema(pool, id, NOW, logger, older());

@@ -1,4 +1,4 @@
-import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { AckPolicy, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { connect, headers } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
@@ -136,6 +136,40 @@ describe("the consumers over NATS and PostgreSQL", () => {
         attributes: expect.objectContaining({ "messaging.destination.name": subject, "messaging.message.id": "evt-traced" }),
       }),
     ]);
+  });
+
+  it("go on with the events of the others while more than a thousand of one tenant cannot be handled", async () => {
+    await ensureStream("STUCK", "chance.stuck");
+    const send = (id: string, tenantId: string) => publishEvent(`chance.stuck.Event.${tenantId}`, { id, type: "si.chance.test.Event.v1", tenantId, data: {} });
+    await Promise.all(Array.from({ length: 1100 }, (_, n) => send(`evt-stuck-${n}`, tenant(9))));
+    await send("evt-other", tenant(10));
+    const handled: string[] = [];
+    const handler = ({ id, tenantId }: { id: string; tenantId: string }) => (tenantId === tenant(9) ? Promise.reject(new Error("the schema is gone")) : Promise.resolve(void handled.push(id)));
+    const consumer = new NatsEventConsumer(natsUrl, new RecordingLogger(), [{ stream: "STUCK", durable: "stuck", filterSubject: "chance.stuck.>", handler }]);
+    consumer.start();
+    try {
+      await eventually(() => handled.length === 1, 15_000);
+    } finally {
+      await consumer.stop();
+    }
+    expect(handled).toEqual(["evt-other"]);
+  });
+
+  it("read on when a new version wants other settings than the durable has, and bring them to the broker", async () => {
+    await ensureStream("SETTINGS", "chance.settings");
+    const { consumers } = await jetstreamManager(nats);
+    await consumers.add("SETTINGS", { durable_name: "settings", filter_subject: "chance.settings.>", ack_policy: AckPolicy.Explicit, max_ack_pending: 1000 });
+    await publishEvent("chance.settings.Event", { id: "evt-settings", type: "si.chance.test.Event.v1", tenantId: tenant(11), data: {} });
+    const handled: string[] = [];
+    const handler = ({ id }: { id: string }) => Promise.resolve(void handled.push(id));
+    const consumer = new NatsEventConsumer(natsUrl, logger, [{ stream: "SETTINGS", durable: "settings", filterSubject: "chance.settings.>", handler }]);
+    consumer.start();
+    try {
+      await eventually(() => handled.length === 1, 15_000);
+    } finally {
+      await consumer.stop();
+    }
+    expect((await consumers.info("SETTINGS", "settings")).config.max_ack_pending).toBe(-1);
   });
 
   it("stop after the event in hand and give the fetched ones back, so the next instance has them long before the minute is over", async () => {
