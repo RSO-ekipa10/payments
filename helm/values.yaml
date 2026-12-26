@@ -11,6 +11,13 @@ image:
 
 replicaCount: 1
 
+# An update begins with one Pod of the new version that gets a share of the requests for this many seconds, while a judge beside
+# it repeats the smoke test and counts the errors (templates/canary.yaml). Only with Argo CD, which makes and removes it: Helm alone would leave
+# it there. The repository deployments turns it on.
+canary:
+  enabled: false
+  seconds: 60
+
 service:
   port: 8080
 
