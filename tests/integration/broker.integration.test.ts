@@ -15,7 +15,7 @@ import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { randomIds } from "../../src/adapters/system.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
-import { CONSUMED_EVENTS } from "../../src/domain/events.js";
+import { CONSUMED_EVENTS, depositSucceededEvent } from "../../src/domain/events.js";
 import { TENANT_CREATED_CONSUMER, WITHDRAWAL_REFUNDED_CONSUMER, tenantCreatedHandler, withdrawalRefundedHandler } from "../../src/usecases/consumers.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { handleProviderEvent } from "../../src/usecases/provider-events.js";
@@ -224,6 +224,22 @@ describe("the outbox relay over NATS", () => {
     expect(stored?.json()).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", tenantid: tenantId, data: { depositId: deposit.id, amount: 2500 } });
     // The request's id, read back from the deposit's row; the webhook is only the cause.
     expect(stored?.json()).toMatchObject({ correlationid: tenantCaller().correlationId, causationid: "evt_paid" });
+    // Nothing of this was traced.
+    expect(stored?.header.keys()).toEqual(["Nats-Msg-Id"]);
+  });
+
+  it("sends the headers it is given beside the message id", async () => {
+    const publisher = new NatsEventPublisher(natsUrl, logger, 86_400_000);
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const subject = `chance.payments.DepositSucceeded.${tenant(9)}`;
+    const now = new Date();
+    const event = depositSucceededEvent({ id: tenant(10), tenantId: tenant(9), userId: "user-1", amount: 1 }, now, { eventId: "evt-headers", now, correlationId: "corr", causationId: "req" });
+    await publisher.publish(subject, event, event.id, { traceparent });
+    await publisher.close();
+
+    const stored = await (await jetstreamManager(nats)).streams.getMessage("PAYMENTS", { last_by_subj: subject });
+    expect([stored?.header.get("Nats-Msg-Id"), stored?.header.get("traceparent")]).toEqual(["evt-headers", traceparent]);
+    expect(stored?.json()).toEqual(event);
   });
 });
 

@@ -1,11 +1,15 @@
 import type { InjectOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
+import { inSpan } from "../../src/adapters/tracing/span.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../../src/adapters/tracing/tracing.js";
+import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderUnavailable } from "../../src/usecases/errors.js";
+import { handleProviderEvent } from "../../src/usecases/provider-events.js";
 import { tenantOfRequest } from "../../src/web/auth.js";
 import { refusedByFlag } from "../../src/web/problems.js";
-import { RecordingLogger, TENANT_A, WEBHOOK_SECRET, createHarness } from "../support/harness.js";
+import { RecordingLogger, TENANT_A, WEBHOOK_SECRET, createHarness, tenantCaller } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 import { startTraceStore } from "../support/traces.js";
 
@@ -37,6 +41,8 @@ async function post(url: string, options: { token?: TokenOptions; key?: string; 
   const response = await h.app.inject({ method: "POST", url, headers, payload: { amount: options.amount ?? 2500 } });
   return { status: response.statusCode, body: response.json<{ id: string }>() };
 }
+
+const relay = () => new OutboxRelay({ store: h.store, publisher: h.publisher, clock: h.clock, logger: new RecordingLogger(), pollMs: 10 });
 
 /** Name, status, tenant and whether it failed, of every request's span so far. */
 const requests = () =>
@@ -112,6 +118,48 @@ describe("the traces of the application", () => {
     ]);
   });
 
+  it("go on with the event of a webhook, published later by the relay, and through the message's header to whoever reads it", async () => {
+    await post("/v1/deposits");
+    const [session] = h.provider.sessions();
+    h.provider.pay(session?.id ?? "");
+    await h.webhook({ id: "evt_1", type: "any.type", data: { object: "checkout_session", id: session?.id } }, { traceparent: TRACEPARENT });
+    // The relay's own work belongs to some other trace, to show that it does not count.
+    h.publisher.failNext = 1;
+    await inSpan("elsewhere", {}, () => relay().runOnce());
+    await relay().runOnce();
+    await tracing.stop();
+
+    const webhook = store.spans().find(({ name }) => name === "POST /v1/webhooks/payment-provider");
+    expect(webhook).toMatchObject({ traceId: TRACE, parentSpanId: CALLER });
+    const publishing = store.spans().filter(({ kind }) => kind === "producer");
+    expect(publishing.map(({ name, traceId, parentSpanId, failed }) => [name, traceId, parentSpanId, failed])).toEqual([
+      ["publish si.chance.payments.DepositSucceeded.v1", TRACE, webhook?.spanId, true],
+      ["publish si.chance.payments.DepositSucceeded.v1", TRACE, webhook?.spanId, false],
+    ]);
+    const [message] = h.publisher.published;
+    expect(publishing[1]?.attributes).toEqual({
+      "messaging.system": "nats",
+      "messaging.operation.name": "publish",
+      "messaging.operation.type": "send",
+      "messaging.destination.name": `chance.payments.DepositSucceeded.${TENANT_A}`,
+      "messaging.message.id": message?.messageId,
+    });
+    expect(message?.headers).toEqual({ traceparent: `00-${TRACE}-${publishing[1]?.spanId}-01` });
+    // The contract of the event stays as it is.
+    expect(JSON.stringify(message?.event)).not.toContain("traceparent");
+  });
+
+  it("leave an event without a trace as it is: no span, no header", async () => {
+    const { deposit } = await createDeposit(h.deps, tenantCaller(), { idempotencyKey: "key-1", amount: 2500 });
+    h.provider.pay(deposit.providerSessionId ?? "");
+    await handleProviderEvent(h.deps, { id: "evt_1", type: "t", objectKind: "checkout_session", objectId: deposit.providerSessionId ?? "", correlationId: "corr" });
+    await expect(relay().runOnce()).resolves.toEqual({ published: 1, failed: false });
+    await tracing.stop();
+
+    expect(h.publisher.published.map(({ headers }) => headers)).toEqual([{}]);
+    expect(store.spans()).toEqual([]);
+  });
+
   it("hold no token, user, amount, key, signature, secret or query string", async () => {
     const { authorization } = await h.bearer(trader);
     const deposit = await post("/v1/deposits", { key: "private-key-1", amount: 987_654 });
@@ -120,6 +168,7 @@ describe("the traces of the application", () => {
     const [session] = h.provider.sessions();
     h.provider.pay(session?.id ?? "");
     expect(await h.webhook({ id: "evt_1", type: "any.type", data: { object: "checkout_session", id: session?.id } })).toMatchObject({ status: 200, body: { status: "processed" } });
+    await expect(relay().runOnce()).resolves.toEqual({ published: 1, failed: false });
     await tracing.stop();
 
     expect(requests().map(([name]) => name)).toEqual(["POST /v1/deposits", "POST /v1/withdrawals", "GET /v1/deposits/:id", "POST /v1/webhooks/payment-provider"]);

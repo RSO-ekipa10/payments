@@ -30,6 +30,8 @@ export interface OutboxMessage {
 }
 
 export interface OutboxRow extends OutboxMessage {
+  /** The trace of the work that wrote the row, which the store notes by itself; null when there was none. */
+  traceparent: string | null;
   publishedAt: Date | null;
   attempts: number;
   lastError: string | null;
@@ -145,9 +147,12 @@ export interface IdGenerator {
   newId(): string;
 }
 
-/** The broker, as the outbox relay uses it. The message id lets the broker drop a repeated publish. */
+/**
+ * The broker, as the outbox relay uses it. The message id lets the broker drop a repeated publish; `headers` go with the
+ * message, beside the event.
+ */
 export interface EventPublisher {
-  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers?: Readonly<Record<string, string>>): Promise<void>;
 }
 
 /**

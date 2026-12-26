@@ -20,6 +20,7 @@ import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { PaymentProviderClient } from "./adapters/provider/payment-provider-client.js";
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { traceDatabase } from "./adapters/tracing/database.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { TradingClient } from "./adapters/trading/trading-client.js";
 import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
@@ -108,6 +109,7 @@ async function main(): Promise<void> {
   if (config.databaseUrl !== null) {
     pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
+    traceDatabase(pool);
     await migrate(config.databaseUrl, logger);
     store = new PostgresStore(pool, logger);
   } else {

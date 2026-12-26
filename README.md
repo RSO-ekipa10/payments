@@ -381,14 +381,21 @@ service of the platform.
 |---|---|---|
 | `POST /v1/withdrawals` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
 | `POST payment-provider` | each attempt of an HTTP call: to the provider, to Keycloak, to trading over REST | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
-| `process si.chance.trading.WithdrawalRefunded.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event is named `process` alone | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
+| `INSERT deposits`, `SELECT set_config`, `COMMIT` | each statement: what it does and to which table, or which function it calls | `db.system.name`, `db.operation.name`, `db.collection.name` |
+| `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
+| `publish si.chance.payments.DepositSucceeded.v1` | each attempt to publish an event, in the trace of the work that wrote it | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
+| `process si.chance.trading.WithdrawalRefunded.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event is named `process` alone | the same |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to the next service, so payments leaves no hole between two others.
 - **The provider's webhook** continues the trace that its request brings, like any other request.
-- **Consumed events.** The header `traceparent` of the message, beside `Nats-Msg-Id`, names the trace. An event that comes
-  again has a span for each delivery. A message without the header is handled without a span.
+- **Through the outbox.** The table keeps the `traceparent` of the work that wrote the event, and the relay publishes the
+  event in that trace, whenever it gets to it. The message has a `traceparent` of its own as a header beside
+  `Nats-Msg-Id`, never in the event, so a consumer can go on with the trace and none has to. An event written without a
+  trace, or by a version before the column, goes out without the header.
+- **Consumed events** are handled in the trace that this header of the message names. An event that comes again has a span
+  for each delivery. A message without the header is handled without a span.
 - **From the log to the trace.** Every log line of a request or a consumed event has `trace_id` and `span_id`; the logger
   adds them, not the code that logs.
 - **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up, an event that
@@ -398,9 +405,10 @@ service of the platform.
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
   the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
   spans in the batches that were lost.
-- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span has
-  a URL, a header, a user, an amount or an idempotency key. The ready-made instrumentations record some of these by
-  themselves, which is why the few hooks here are the service's own.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message: PostgreSQL
+  repeats the value it could not read. No span has a statement or its values, a URL, a header, a user, an amount or an
+  idempotency key. The ready-made instrumentations record some of these by themselves, which is why the few hooks here are
+  the service's own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
   `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
@@ -413,7 +421,7 @@ npm ci
 npm run lint
 npm run typecheck
 npm test                      # unit, web and chart tests; npm test -- --coverage for the 80 % gate
-npm run test:integration      # PostgreSQL 18 and NATS in Testcontainers (needs Docker): migrations, stores, consumers, relay, races
+npm run test:integration      # PostgreSQL 18 and NATS in Testcontainers (needs Docker): migrations, stores, consumers, relay, races, traces
 npm run build && APP_ENV=local npm start   # without DATABASE_URL everything stays in memory
 docker build -t payments .
 docker compose up -d --build  # PostgreSQL, NATS, the mock provider (from ../payment-provider) and payments

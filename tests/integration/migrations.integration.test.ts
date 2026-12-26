@@ -6,10 +6,11 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { MIGRATIONS_DIRS, migrateTenantSchema, provisionTenantSchema, runMigrations, tenantSchemaName } from "../../src/adapters/postgres/migrate.js";
 import { depositRepository, withdrawalRepository } from "../../src/adapters/postgres/postgres-repositories.js";
-import { createPool } from "../../src/adapters/postgres/postgres-store.js";
-import { RecordingLogger } from "../support/harness.js";
+import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { RecordingLogger, createCore } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -112,6 +113,35 @@ describe("the shared migrations", () => {
   it("make the shared tables and apply nothing on a second run", async () => {
     expect(await tables("shared")).toEqual(["inbox", "outbox", "provider_events", "schema_migrations", "tenant_registry"]);
     await expect(runMigrations(pool, logger)).resolves.toEqual({ shared: [], tenants: {} });
+  });
+
+  it("let the version before 002 go on writing events and starting, and publish what it wrote without a trace", async () => {
+    await pool.query("CREATE DATABASE before_traces");
+    const uri = new URL(container.getConnectionUri());
+    uri.pathname = "/before_traces";
+    const upgraded = createPool(uri.toString(), 2);
+    const before = await mkdtemp(join(tmpdir(), "payments-shared-sql-"));
+    try {
+      await copyFile(fileURLToPath(new URL("001_init.sql", MIGRATIONS_DIRS.shared)), join(before, "001_init.sql"));
+      const older = { ...MIGRATIONS_DIRS, shared: pathToFileURL(`${before}/`) };
+      // The statement of that version.
+      const write = (n: number) =>
+        upgraded.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, 'a', 'chance.payments.Probe', 'probe', $2::jsonb, $3)", [tenant(n), JSON.stringify({ n }), NOW]);
+
+      await runMigrations(upgraded, logger, older);
+      await write(1);
+      await expect(runMigrations(upgraded, logger)).resolves.toMatchObject({ shared: ["002_outbox_traceparent.sql"] });
+      await write(2);
+      await expect(runMigrations(upgraded, logger, older)).resolves.toEqual({ shared: [], tenants: {} });
+
+      const { publisher, clock } = createCore();
+      const relay = new OutboxRelay({ store: new PostgresStore(upgraded, logger), publisher, clock, logger, pollMs: 10 });
+      await expect(relay.runOnce()).resolves.toEqual({ published: 2, failed: false });
+      expect(publisher.published.map(({ event, headers }) => ({ event, headers }))).toEqual([1, 2].map((n) => ({ event: { n }, headers: {} })));
+    } finally {
+      await upgraded.end();
+      await rm(before, { recursive: true, force: true });
+    }
   });
 
   it("guard the registry: the schema name must be the one of the id", async () => {

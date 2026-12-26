@@ -4,6 +4,7 @@ import type { Withdrawal } from "../../domain/withdrawal.js";
 import { TenantNotReady } from "../../usecases/errors.js";
 import type { DepositRepository, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
 import { withAfterCommit } from "../after-commit.js";
+import { currentTraceparent } from "../tracing/events.js";
 
 interface TenantRows {
   deposits: Deposit[];
@@ -41,7 +42,7 @@ function sharedRepositories(state: () => MemoryState): Repositories {
   return {
     outbox: {
       add(message) {
-        state().outbox.push({ ...message, publishedAt: null, attempts: 0, lastError: null });
+        state().outbox.push({ ...message, traceparent: currentTraceparent(), publishedAt: null, attempts: 0, lastError: null });
         return Promise.resolve();
       },
       // Transactions run one at a time here, so a claim is always the only one.

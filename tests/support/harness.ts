@@ -207,14 +207,15 @@ export async function createHarness(options: { probes?: boolean; logLevel?: stri
 
   /**
    * Posts a webhook as the provider would: `body` (an object, or text sent as it is) signed with the secret at the test
-   * clock's time, unless `signature` gives the header instead (null: none).
+   * clock's time, unless `signature` gives the header instead (null: none); in the trace of `traceparent`, if there is one.
    */
-  async function webhook(body: unknown, options: { signature?: string | null } = {}) {
+  async function webhook(body: unknown, options: { signature?: string | null; traceparent?: string } = {}) {
     const raw = typeof body === "string" ? body : JSON.stringify(body);
     const t = String(Math.floor(core.clock.now().getTime() / 1000));
     const signature = options.signature === undefined ? `t=${t},v1=${webhookSignature(WEBHOOK_SECRET, t, raw).toString("hex")}` : options.signature;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (signature !== null) headers["provider-signature"] = signature;
+    if (options.traceparent !== undefined) headers["traceparent"] = options.traceparent;
     const response = await app.inject({ method: "POST", url: "/v1/webhooks/payment-provider", headers, payload: raw });
     return { status: response.statusCode, headers: response.headers, body: response.json<Record<string, any>>() };
   }
