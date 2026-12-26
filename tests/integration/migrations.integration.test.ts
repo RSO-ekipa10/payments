@@ -155,7 +155,7 @@ describe("the shared migrations", () => {
 describe("tenant schemas", () => {
   it("are made, migrated and registered by provisionTenantSchema, and a repeat changes nothing", async () => {
     const id = tenant(1);
-    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql"]);
+    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql", "003_traceparent.sql"]);
     await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual([]);
 
     expect(await tables(tenantSchemaName(id))).toEqual(["deposits", "schema_migrations", "withdrawals"]);
@@ -207,10 +207,10 @@ describe("tenant schemas", () => {
     await Promise.all([migrateTenantSchema(pool, id, NOW, logger), migrateTenantSchema(pool, id, NOW, logger)]);
     await Promise.all([runMigrations(pool, logger), runMigrations(pool, logger)]);
 
-    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(2);
+    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(3);
   });
 
-  it("get the correlation id column at the next start when they were made before it, and their rows stay readable without one", async () => {
+  it("get the columns for the correlation id and the trace at the next start when they were made before them; their rows stay readable, and the version before can go on", async () => {
     const id = tenant(5);
     await migrateTenantSchema(pool, id, NOW, logger, { shared: MIGRATIONS_DIRS.shared, tenant: pathToFileURL(`${tenantDir}/`) });
     await inTenant(
@@ -224,11 +224,14 @@ describe("tenant schemas", () => {
 
     const report = await runMigrations(pool, logger);
 
-    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql"]);
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql"]);
+    const early = { tenantId: id, amount: 500, correlationId: null, traceparent: null };
     await inTenant(id, async (client) => {
-      await expect(depositRepository(client, id).findByIdempotencyKey("early", "early-deposit")).resolves.toMatchObject({ tenantId: id, amount: 500, correlationId: null });
-      await expect(withdrawalRepository(client, id).findByIdempotencyKey("early", "early-withdrawal")).resolves.toMatchObject({ tenantId: id, amount: 500, correlationId: null });
+      await expect(depositRepository(client, id).findByIdempotencyKey("early", "early-deposit")).resolves.toMatchObject(early);
+      await expect(withdrawalRepository(client, id).findByIdempotencyKey("early", "early-withdrawal")).resolves.toMatchObject(early);
+      // What the version before writes: it does not know the trace.
       expect(await depositAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
+      expect(await withdrawalAccepted(client, { user_id: "early", correlation_id: "corr-1" })).toBe(true);
     });
   });
 });

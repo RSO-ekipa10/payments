@@ -44,10 +44,10 @@ const reasonOf = (error: unknown): string => (error instanceof Error ? error.mes
 
 /**
  * Claims the due rows of every tenant that has a schema, one transaction per tenant, then works through them one by
- * one. A tenant or a row that fails is logged and skipped: a row keeps its lease and comes due again. Returns how many
- * rows were claimed.
+ * one, each in the trace of the request that made it. A tenant or a row that fails is logged and skipped: a row keeps its
+ * lease and comes due again. Returns how many rows were claimed.
  */
-async function forEachDue<T>(
+async function forEachDue<T extends Deposit | Withdrawal>(
   deps: PaymentsDeps,
   job: string,
   claim: (repos: TenantRepositories, now: Date) => Promise<T[]>,
@@ -64,9 +64,13 @@ async function forEachDue<T>(
     }
     claimed += rows.length;
     for (const row of rows) {
-      await work(row).catch((error: unknown) => {
-        deps.logger.error({ err: error, tenantId, job }, "A background step failed; it comes due again when its lease ends");
-      });
+      const step = () =>
+        work(row).catch((error: unknown) => {
+          deps.logger.error({ err: error, tenantId, job }, "A background step failed; it comes due again when its lease ends");
+          throw error;
+        });
+      // Logged above, where the line still names the trace.
+      await deps.traces.resume(row, job, step).catch(() => undefined);
     }
   }
   return claimed;
@@ -178,8 +182,10 @@ export function sendPayouts(deps: PaymentsDeps, batchSize: number): Promise<numb
       const leased: Withdrawal[] = [];
       for (const withdrawal of await repos.withdrawals.claimPayoutDue(now, batchSize)) {
         if (withdrawal.providerPayoutId === null && withdrawal.payoutRequestedAt === null && deps.settings.forcePayoutFailure()) {
-          deps.logger.warn({ withdrawalId: withdrawal.id }, "The force-payout-failure flag is on: the payout is declined without asking the provider");
-          await settleWithdrawal(repos, deps, withdrawal, { to: "failed", reason: "forced" }, jobCaller("payout", withdrawal.id), now);
+          await deps.traces.resume(withdrawal, "payout", () => {
+            deps.logger.warn({ withdrawalId: withdrawal.id }, "The force-payout-failure flag is on: the payout is declined without asking the provider");
+            return settleWithdrawal(repos, deps, withdrawal, { to: "failed", reason: "forced" }, jobCaller("payout", withdrawal.id), now);
+          });
           continue;
         }
         const until = addMs(now, PAYOUT_LEASE_MS);

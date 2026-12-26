@@ -573,6 +573,19 @@ describe("the running service while its neighbours fail", () => {
     expect(store.resources()).toContainEqual(expect.objectContaining({ "service.name": "payments", "service.version": "c0ffee" }));
   });
 
+  it("sends the last traces when it stops, with the statements of each request", async () => {
+    const [store, postgres] = [await startTraceStore(), await database()];
+    cleanups.push(() => store.close());
+    const { get, stop } = await start({ ...postgres.settings, OTEL_EXPORTER_OTLP_ENDPOINT: store.url });
+    expect(await get(SOME_DEPOSIT)).toMatchObject({ code: "tenant_not_ready" });
+    await stop();
+    cleanups.pop();
+
+    const request = store.spans().find(({ name }) => name === "GET /v1/deposits/:id");
+    const statements = store.spans().filter(({ parentSpanId, attributes }) => parentSpanId === request?.spanId && attributes["db.system.name"] !== undefined);
+    expect(statements.map(({ name }) => name)).toEqual(["pool.connect", "BEGIN", "SELECT shared.tenant_registry", "ROLLBACK"]);
+  });
+
   it("leaves nothing running behind when it stops", async () => {
     const [postgres, broker, mounted] = [await database(), await runningBroker(), await mountedFlags(flagsFile())];
     const { stop } = await start({ ...postgres.settings, ...broker.settings, RUNTIME_CONFIG_DIR: mounted.dir });

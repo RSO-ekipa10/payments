@@ -386,6 +386,7 @@ service of the platform.
 | `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
 | `publish si.chance.payments.DepositSucceeded.v1` | each attempt to publish an event, in the trace of the work that wrote it | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
 | `process si.chance.trading.WithdrawalRefunded.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event is named `process` alone | the same |
+| `deposit check`, `debit retry`, `payout`, `refund` | each step of a deposit or withdrawal after the answer, in the trace of the request that made it | `tenant.id` |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
@@ -393,6 +394,9 @@ service of the platform.
 - **The debit** carries the trace on to trading over both transports, as a header or in the call's metadata; the proto and
   the message know nothing of it. Trading's refusal for too few credits is a call that failed (`409`,
   `FAILED_PRECONDITION`), and the request it belongs to is not.
+- **After the answer.** A deposit or withdrawal keeps the `traceparent` of its request, and each step of a job is a span in
+  that trace: the repeated debits, the payout and every look at it, the look for a lost webhook. So is the refund when
+  trading's event names no trace. A row made without a trace, or by a version before the column, is finished without one.
 - **The provider's webhook** continues the trace that its request brings, like any other request.
 - **Through the outbox.** The table keeps the `traceparent` of the work that wrote the event, and the relay publishes the
   event in that trace, whenever it gets to it. The message has a `traceparent` of its own as a header beside
@@ -400,8 +404,8 @@ service of the platform.
   trace, or by a version before the column, goes out without the header.
 - **Consumed events** are handled in the trace that this header of the message names. An event that comes again has a span
   for each delivery. A message without the header is handled without a span.
-- **From the log to the trace.** Every log line of a request or a consumed event has `trace_id` and `span_id`; the logger
-  adds them, not the code that logs.
+- **From the log to the trace.** Every log line of a request, a consumed event or a step of a job has `trace_id` and
+  `span_id`; the logger adds them, not the code that logs.
 - **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up, an event that
   is given back or dropped. A new deposit or withdrawal that a flag refuses has its `503` in the span but no failure:
   somebody meant it, and `flag_refusals_total` counts it.

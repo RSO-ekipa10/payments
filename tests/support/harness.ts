@@ -5,6 +5,7 @@ import { FakePaymentProvider } from "../../src/adapters/memory/fake-provider.js"
 import { FakeTrading } from "../../src/adapters/memory/fake-trading.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import { keptTraces } from "../../src/adapters/tracing/kept.js";
 import { webhookSignature } from "../../src/domain/webhook-signature.js";
 import { createLogger } from "../../src/logger.js";
 import { createUseCases } from "../../src/usecases/application.js";
@@ -115,7 +116,7 @@ export function createCore() {
   const settings = new TestSettings();
   const flags = new TestFlags();
   const counters = new RecordingCounters();
-  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, checkout: CHECKOUT };
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, traces: keptTraces, checkout: CHECKOUT };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
   return { store, clock, ids, logger, provider, trading, settings, flags, counters, deps, publisher };

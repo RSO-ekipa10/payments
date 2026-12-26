@@ -21,6 +21,7 @@ import { PaymentProviderClient } from "./adapters/provider/payment-provider-clie
 import { DAY_MS, idRetentionMs } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { traceDatabase } from "./adapters/tracing/database.js";
+import { keptTraces } from "./adapters/tracing/kept.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { TradingClient } from "./adapters/trading/trading-client.js";
 import { TradingGrpcClient } from "./adapters/trading/trading-grpc-client.js";
@@ -150,7 +151,19 @@ async function main(): Promise<void> {
   const counters = createMoneyCounters(metrics.registry);
   registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });
 
-  const deps: PaymentsDeps = { store, clock: systemClock, ids: randomIds, logger, provider, trading, settings: runtimeConfig, flags, counters, checkout: config.checkout };
+  const deps: PaymentsDeps = {
+    store,
+    clock: systemClock,
+    ids: randomIds,
+    logger,
+    provider,
+    trading,
+    settings: runtimeConfig,
+    flags,
+    counters,
+    traces: keptTraces,
+    checkout: config.checkout,
+  };
   const useCases = createUseCases(deps);
 
   // Local only: there is no broker to deliver their TenantCreated.
