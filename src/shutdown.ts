@@ -5,7 +5,7 @@ export const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 /** What a shutdown does, step by step. The composition root passes the real steps, the tests pass fakes. */
 export interface ShutdownSteps {
-  /** From now on readiness answers 503 and no look through the schemas begins; requests are still served. */
+  /** From now on readiness answers 503, and no look through the schemas or for exchange rates begins; requests are still served. */
   drain(): void;
   /** Stops accepting requests and finishes the ones in flight. */
   closeServer(): Promise<void>;
