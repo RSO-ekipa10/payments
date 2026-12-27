@@ -207,7 +207,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 | `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the watcher of the mounted files, the feature flags, the metrics, the traces, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
-| `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry) and each tenant's (deposits, withdrawals) |
+| `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry, exchange rates) and each tenant's (deposits, withdrawals) |
 | `contracts` | OpenAPI, AsyncAPI, the two proposals and the copy of trading's proto; contract tests hold the code to them |
 | `helm`, `Dockerfile`, `compose.yaml`, `.github` | Delivery and the local run |
 | `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |

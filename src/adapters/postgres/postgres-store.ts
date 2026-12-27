@@ -4,7 +4,7 @@ import type { Logger, OutboxRepository, OutboxRow, Repositories, Store, TenantRe
 import { withAfterCommit } from "../after-commit.js";
 import { currentTraceparent } from "../tracing/events.js";
 import { tenantSchemaName } from "./migrate.js";
-import { depositRepository, inboxRepository, providerEventRepository, purge, tenantRegistryRepository, withdrawalRepository } from "./postgres-repositories.js";
+import { depositRepository, exchangeRateRepository, inboxRepository, providerEventRepository, purge, tenantRegistryRepository, withdrawalRepository } from "./postgres-repositories.js";
 import { useTenantSchema } from "./tenant-scope.js";
 import { inTransaction, withClient } from "./with-client.js";
 
@@ -81,6 +81,7 @@ export function repositoriesOver(db: Queryable, inTransaction: boolean, logger: 
     inbox: inboxRepository(db),
     providerEvents: providerEventRepository(db),
     tenants: tenantRegistryRepository(db, inTransaction, logger),
+    exchangeRates: exchangeRateRepository(db),
   };
 }
 

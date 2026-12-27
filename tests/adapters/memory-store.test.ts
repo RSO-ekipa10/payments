@@ -121,6 +121,18 @@ describe("MemoryStore: inbox, provider events and outbox", () => {
     await expect(events.purgeReceived(minutes(1))).resolves.toBe(1);
   });
 
+  it("keeps the newest exchange rates only, also when an older answer comes last", async () => {
+    const { exchangeRates } = (await storeWith()).repositories;
+    const rates = (usd: number, publishedAt: Date) => ({ rates: { USD: usd, GBP: 0.87, CHF: 0.93 }, publishedAt, nextAt: minutes(60) });
+    await expect(exchangeRates.latest()).resolves.toBeNull();
+
+    await exchangeRates.save(rates(1.17, minutes(5)));
+    await exchangeRates.save(rates(1.05, NOW));
+    await expect(exchangeRates.latest()).resolves.toEqual(rates(1.17, minutes(5)));
+    await exchangeRates.save(rates(1.18, minutes(6)));
+    await expect(exchangeRates.latest()).resolves.toEqual(rates(1.18, minutes(6)));
+  });
+
   it("hands out unpublished outbox rows oldest first, counts failures and purges only published rows past the cutoff", async () => {
     const store = await storeWith();
     const message = (n: number, at: Date) => ({ id: id(n), aggregateId: "a", subject: "s", type: "t", payload: {} as never, createdAt: at });

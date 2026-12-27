@@ -111,7 +111,7 @@ async function withdrawalAccepted(client: pg.PoolClient, change: Record<string, 
 
 describe("the shared migrations", () => {
   it("make the shared tables and apply nothing on a second run", async () => {
-    expect(await tables("shared")).toEqual(["inbox", "outbox", "provider_events", "schema_migrations", "tenant_registry"]);
+    expect(await tables("shared")).toEqual(["exchange_rates", "inbox", "outbox", "provider_events", "schema_migrations", "tenant_registry"]);
     await expect(runMigrations(pool, logger)).resolves.toEqual({ shared: [], tenants: {} });
   });
 
@@ -130,7 +130,7 @@ describe("the shared migrations", () => {
 
       await runMigrations(upgraded, logger, older);
       await write(1);
-      await expect(runMigrations(upgraded, logger)).resolves.toMatchObject({ shared: ["002_outbox_traceparent.sql"] });
+      await expect(runMigrations(upgraded, logger)).resolves.toMatchObject({ shared: ["002_outbox_traceparent.sql", "003_exchange_rates.sql"] });
       await write(2);
       await expect(runMigrations(upgraded, logger, older)).resolves.toEqual({ shared: [], tenants: {} });
 

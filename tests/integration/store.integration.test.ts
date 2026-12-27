@@ -297,3 +297,21 @@ describe("the pool's gauges", () => {
     }
   });
 });
+
+describe("exchange rates", () => {
+  const rates = (usd: number, publishedAt: Date) => ({ rates: { USD: usd, GBP: 0.8731, CHF: 0.9318 }, publishedAt, nextAt: minutes(60) });
+
+  it("keeps one row with the newest ones, also when an older answer comes last", async () => {
+    const { exchangeRates } = store.repositories;
+    await expect(exchangeRates.latest()).resolves.toBeNull();
+
+    await exchangeRates.save(rates(1.1742, minutes(5)));
+    await exchangeRates.save(rates(1.05, NOW));
+    await expect(exchangeRates.latest()).resolves.toEqual(rates(1.1742, minutes(5)));
+    await Promise.all([exchangeRates.save(rates(1.18, minutes(6))), exchangeRates.save(rates(1.18, minutes(6)))]);
+    await expect(exchangeRates.latest()).resolves.toEqual(rates(1.18, minutes(6)));
+
+    const { rows } = await pool.query("SELECT count(*)::int AS n FROM shared.exchange_rates");
+    expect(rows).toEqual([{ n: 1 }]);
+  });
+});
