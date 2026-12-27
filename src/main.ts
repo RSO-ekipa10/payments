@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import type pg from "pg";
 import { RuntimeConfig } from "./adapters/config/runtime-config.js";
+import { ExchangeRateClient } from "./adapters/exchange-rates/exchange-rate-client.js";
+import { ExchangeRateRefresher } from "./adapters/exchange-rates/refresher.js";
 import { startFeatureFlags } from "./adapters/flags/feature-flags.js";
 import { JobRunner } from "./adapters/jobs/job-runner.js";
 import { ClientCredentialsToken } from "./adapters/keycloak/client-credentials-token.js";
@@ -196,6 +198,15 @@ async function main(): Promise<void> {
   // Deposit checks, debit retries and payouts; the ids of consumed events outlive the messages of the streams.
   const jobs = new JobRunner({ deps, pollMs: config.jobPollMs, retentionMs: idRetentionMs(config.streamMaxAgeDays) });
 
+  // Apart from the jobs: no payment waits for an outside service that only the wallet's display needs.
+  let rates: ExchangeRateRefresher | null = null;
+  if (config.exchangeRates !== null) {
+    const source = new ExchangeRateClient({ ...config.outgoing, timeoutMs: config.timeouts.exchangeRatesMs, ...config.exchangeRates });
+    rates = new ExchangeRateRefresher({ store, clock: systemClock, logger, source });
+  } else {
+    logger.info({}, "EXCHANGE_RATE_API_KEY is not set: amounts are shown in euros alone");
+  }
+
   // Consumed events: TenantCreated gives a tenant its schema, WithdrawalRefunded ends the saga of a failed payout.
   // Without NATS (local only) nothing arrives; the tenants then come from LOCAL_TENANT_IDS.
   const consumer =
@@ -247,6 +258,7 @@ async function main(): Promise<void> {
   consumer?.start();
   relay.start();
   jobs.start();
+  rates?.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
@@ -262,7 +274,7 @@ async function main(): Promise<void> {
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
-        await jobs.stop();
+        await Promise.all([jobs.stop(), rates?.stop()]);
         // Only now: the job may have been in the middle of a debit.
         closeTrading();
         runtimeConfig.stop();

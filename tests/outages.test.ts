@@ -92,6 +92,8 @@ const NEIGHBOURS = [
   "RUNTIME_CONFIG_DIR",
   "FORCE_PAYOUT_FAILURE",
   "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "EXCHANGE_RATE_API_URL",
+  "EXCHANGE_RATE_API_KEY",
 ];
 
 /** The body of an answer, a problem too: its `status` says enough. */
@@ -385,6 +387,19 @@ describe("the running service while its neighbours fail", () => {
       return purge && Math.round((now - new Date(purge.values[0] ?? "").getTime()) / DAY_MS);
     };
     await vi.waitFor(() => expect(["shared.outbox", "shared.inbox", "shared.provider_events"].map(ageOf)).toEqual([60, 61, 61]), PATIENT);
+  });
+
+  it("takes deposits and withdrawals while the exchange rates' service is silent, and ends in time in the middle of a call", async () => {
+    const rates = await neighbour(() => ({ status: 200 }));
+    rates.state = "silent";
+    const { get, deposit, withdraw, stop } = await start({ EXCHANGE_RATE_API_URL: rates.url, EXCHANGE_RATE_API_KEY: "only-in-tests", OUTGOING_ATTEMPTS: "1", EXCHANGE_RATE_TIMEOUT_MS: "4000" });
+
+    await vi.waitFor(() => expect(rates.received).toHaveLength(1), PATIENT);
+    expect(await deposit("first")).toMatchObject({ status: "pending", checkoutUrl: expect.any(String) });
+    expect(await withdraw("first")).toMatchObject({ amount: 500 });
+    expect(await get("/health/ready")).toMatchObject({ status: "up" });
+    await stop();
+    cleanups.pop();
   });
 
   it("limits its calls to the provider as the settings say, and every deposit ends once the provider is back", async () => {

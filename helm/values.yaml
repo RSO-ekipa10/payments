@@ -37,7 +37,8 @@ podAnnotations: {}
 
 # The Secret with the secret settings, mounted as one file per key at /run/secrets/app: DATABASE_URL, PROVIDER_API_KEY and
 # WEBHOOK_SECRET (the provider's key and the secret that signs its webhooks), and KEYCLOAK_CLIENT_SECRET (the client
-# "payments", whose token trading accepts). The repository deployments makes it from the organization secret PAYMENTS_ENV.
+# "payments", whose token trading accepts); EXCHANGE_RATE_API_KEY too, if the wallet is to show amounts in other
+# currencies. The repository deployments makes it from the organization secret PAYMENTS_ENV.
 # It is optional: without it the Pod starts, and the service names what it lacks.
 existingSecret: payments-env
 
@@ -74,6 +75,9 @@ env:
   PROVIDER_TIMEOUT_MS: "3000"
   TRADING_TIMEOUT_MS: "3000"
   KEYCLOAK_TIMEOUT_MS: "3000"
+  # The service with the exchange rates, asked about once a day; never without the key EXCHANGE_RATE_API_KEY.
+  EXCHANGE_RATE_API_URL: https://v6.exchangerate-api.com
+  EXCHANGE_RATE_TIMEOUT_MS: "3000"
   # For the provider and trading each: calls at the same time, attempts and the pauses between them, the time after which
   # no attempt starts any more, and how long an open circuit refuses calls (Keycloak's too). Keep the budget plus the
   # timeouts under the 30 s after which the gateway gives up and the debit job takes over a withdrawal.

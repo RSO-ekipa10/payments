@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { ExchangeRateRefresher } from "../../src/adapters/exchange-rates/refresher.js";
 import type { ExchangeRates } from "../../src/domain/exchange-rates.js";
 import { getExchangeRates, refreshExchangeRates } from "../../src/usecases/exchange-rates.js";
+import { eventually } from "../support/eventually.js";
 import { createCore } from "../support/harness.js";
 
 const HOUR = 3_600_000;
@@ -70,5 +72,31 @@ describe("getExchangeRates", () => {
     await expect(getExchangeRates(deps)).resolves.toMatchObject({ rates: { CHF: 0.93 } });
     clock.advanceMs(1);
     await expect(getExchangeRates(deps)).rejects.toMatchObject({ code: "exchange_rates_unknown" });
+  });
+});
+
+describe("ExchangeRateRefresher", () => {
+  it("goes on after a failure, which is a warning and no error", async () => {
+    const { deps, source, logger, store } = setup();
+    source.down = true;
+    const refresher = new ExchangeRateRefresher({ ...deps, pollMs: 1, maxBackoffMs: 5 });
+
+    refresher.start();
+    await eventually(() => source.asked >= 2);
+    source.down = false;
+    await eventually(() => store.snapshot().exchangeRates !== null);
+    await refresher.stop();
+
+    expect(logger.lines.filter((line) => line.level === "warn").length).toBeGreaterThanOrEqual(2);
+    expect(logger.lines.filter((line) => line.level === "error")).toEqual([]);
+  });
+
+  it("stops at once in the middle of its long pause", async () => {
+    const { deps, source } = setup();
+    const refresher = new ExchangeRateRefresher(deps);
+    refresher.start();
+    await eventually(() => source.asked === 1);
+    await refresher.stop();
+    expect(source.asked).toBe(1);
   });
 });

@@ -144,6 +144,7 @@
             "DATABASE_URL",
             "PROVIDER_API_KEY",
             "WEBHOOK_SECRET",
+            "EXCHANGE_RATE_API_KEY",
             "KEYCLOAK_CLIENT_SECRET",
             "SECRETS_DIR",
             "PORT",

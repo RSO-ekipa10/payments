@@ -99,9 +99,30 @@ itself, before the provider hears of it (reason `forced`), to show the compensat
 withdrawal whose payout may already exist. The provider's own `declinePayouts` test mode is a second, independent
 way.
 
+## Exchange rates
+
+Credits are EUR cents and every payment is in euros. For whoever thinks in another currency, payments keeps what one euro
+is worth in dollars, pounds and francs. The rates come from an outside service,
+[ExchangeRate-API](https://www.exchangerate-api.com), the only one of the platform that is not ours, so nothing may
+depend on it:
+
+- No request waits for it. A loop of its own asks for the rates about once a day and stores them in
+  `shared.exchange_rates`, one row. All Pods share it, so a month takes about 30 of
+  the 1,500 calls the free plan allows.
+- Its calls run under the policy of "Outgoing calls" with a limit and a circuit of their own. After a failure the last
+  rates stay, a warning is logged, and the loop asks again after 10 to 20 minutes, then ever later, up to half a day.
+- Rates over a week old count as none.
+- An answer counts only if it is for the euro, has all three currencies and every rate is between 0.2 and 5, so a mistake
+  over there does not reach the page. It is never followed to another address.
+- The key goes in the `Authorization` header, only over https, and never into the address, which logs and traces keep.
+  Nothing about a user or an organization is sent.
+
+It is off without `EXCHANGE_RATE_API_KEY`. The free plan gives a key for an e-mail address and asks for no mention of the
+service, but its rates are for information only and may not be passed on as a service of our own.
+
 ## Outgoing calls
 
-The calls to the provider and to trading run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel),
+The calls to the provider, to trading and for the exchange rates run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel),
 from the outside in:
 
 1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (10), without a queue. A slow side takes these
@@ -113,7 +134,8 @@ from the outside in:
    repeated.
 3. **Circuit breaker:** it opens when more than half of the last 20 attempts failed (from the fifth on). For
    `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once; after that two trial calls have to pass.
-4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS` or `TRADING_TIMEOUT_MS`; it ends the request itself.
+4. **Timeout per attempt:** `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS` or `EXCHANGE_RATE_TIMEOUT_MS`; it ends the
+   request itself.
 
 This names HTTP's answers; the debit at trading usually goes over gRPC, where the same rules hold (below).
 
@@ -204,7 +226,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 |---|---|
 | `src/domain` | Amounts, the deposit and withdrawal state machines, the events, the webhook signature; no framework |
 | `src/usecases` | The ports, the errors and the use cases, which know nothing but the ports |
-| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading and Keycloak with the policy of their calls, the watcher of the mounted files, the feature flags, the metrics, the traces, in-memory stores and fakes |
+| `src/adapters` | PostgreSQL (migrations, tenant scope, store), the NATS publisher and consumers, the outbox relay and the job runner on one polling loop, the clients of the provider, trading, Keycloak and the exchange rates with the policy of their calls, the watcher of the mounted files, the feature flags, the metrics, the traces, in-memory stores and fakes |
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry, exchange rates) and each tenant's (deposits, withdrawals) |
@@ -252,7 +274,9 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `TRADING_BASE_URL` | no | Trading's base URL for the debit over REST; the chart uses `http://trading:8081`, trading's internal port; needed for `rest`. The address in use is set together with `KEYCLOAK_TOKEN_URL`; `APP_ENV=local` without both uses an in-memory trading |
 | `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` | no | The realm's token endpoint and the client (`payments`) whose client-credentials token goes to trading |
 | `KEYCLOAK_CLIENT_SECRET` | yes | That client's secret |
-| `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
+| `EXCHANGE_RATE_API_KEY` | yes | The key of the service with the exchange rates. Optional: without it the service is never asked, and the wallet shows euros alone |
+| `EXCHANGE_RATE_API_URL` | no | Its address (`https://v6.exchangerate-api.com`); only `https`, except with `APP_ENV=local` |
+| `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS`, `EXCHANGE_RATE_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
 | `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (10; 1 to 1000) |
 | `OUTGOING_ATTEMPTS` | no | Attempts per call, the first one included (3; 1 to 10) |
 | `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | no | The first and the longest pause between attempts (250 and 2000; 1 to 10000 and 1 to 60000) |
@@ -274,7 +298,8 @@ infrastructure ones out; it then keeps data in memory and logs events.
 that prints the environment never see them. Each file is a setting, its name the variable and its content the value, and it
 wins over a variable of the same name ([`src/secret-files.ts`](src/secret-files.ts), the same in every Node service). They
 are read once, at start: the workflow `cluster` of [`deployments`](https://github.com/RSO-ekipa10/deployments), which makes
-the Secret from the organization secret `PAYMENTS_ENV`, restarts the Pods when a value has changed.
+the Secret from the organization secret `PAYMENTS_ENV`, restarts the Pods when a value has changed. A key that is not needed
+in every environment, `EXCHANGE_RATE_API_KEY`, is simply one file more.
 
 The other settings are in the chart's ConfigMap, and the runtime keys (`LOG_LEVEL`, `FORCE_PAYOUT_FAILURE`) in
 `runtime.json` of a second ConfigMap, with the feature flags beside them in `flags.json`. It is mounted as a directory and
