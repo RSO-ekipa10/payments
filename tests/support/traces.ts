@@ -26,6 +26,9 @@ interface OtlpBody {
   }[];
 }
 
+/** Digits that nobody chose: a search for a planted number would find it in them now and then. */
+const MADE_UP = new Set(["traceId", "spanId", "parentSpanId", "startTimeUnixNano", "endTimeUnixNano", "timeUnixNano"]);
+
 const KINDS = ["internal", "internal", "server", "client", "producer", "consumer"] as const;
 const record = (attributes: OtlpAttribute[]) => Object.fromEntries(attributes.map(({ key, value }) => [key, Object.values(value)[0]]));
 
@@ -51,8 +54,8 @@ export async function startTraceStore() {
 
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    /** Everything received, as it came. */
-    raw: () => bodies.join("\n"),
+    /** Everything received but the ids and times of the spans, to look for what must not be in it. */
+    raw: () => bodies.map((body) => JSON.stringify(JSON.parse(body), (key, value: unknown) => (MADE_UP.has(key) ? undefined : value))).join("\n"),
     resources: () => resourceSpans().map(({ resource }) => record(resource.attributes)),
     /** In the order they ended. */
     spans: (): ReceivedSpan[] =>
