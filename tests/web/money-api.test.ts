@@ -327,3 +327,28 @@ describe("GET /v1/withdrawals/{id}", () => {
     expect((await get("/v1/withdrawals/not-a-uuid")).status).toBe(400);
   });
 });
+
+describe("GET /v1/exchange-rates", () => {
+  const rates = { USD: 1.1742, GBP: 0.8731, CHF: 0.9318 };
+  const publishedAt = new Date("2026-11-01T00:00:01.000Z");
+  const store = () => h.store.repositories.exchangeRates.save({ rates, publishedAt, nextAt: new Date("2026-11-02T00:00:01.000Z") });
+
+  it("shows any member the rates of the day", async () => {
+    await store();
+    for (const token of [trader, { ...trader, roles: ["tenant-admin"], organization: [TENANT_B] }]) {
+      const response = await get("/v1/exchange-rates", token);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ base: "EUR", rates, publishedAt: publishedAt.toISOString() });
+      expect(responseErrors("/v1/exchange-rates", "get", 200, response.body)).toEqual([]);
+    }
+  });
+
+  it("answers 404 while there are none, and 401 or 403 without a member's token", async () => {
+    expect((await get("/v1/exchange-rates")).body).toMatchObject({ status: 404, code: "exchange_rates_unknown" });
+
+    await store();
+    expect((await get("/v1/exchange-rates", null)).status).toBe(401);
+    expect((await get("/v1/exchange-rates", { ...trader, roles: ["platform-admin"], organization: [] })).status).toBe(403);
+  });
+});

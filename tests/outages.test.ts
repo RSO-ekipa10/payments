@@ -397,9 +397,24 @@ describe("the running service while its neighbours fail", () => {
     await vi.waitFor(() => expect(rates.received).toHaveLength(1), PATIENT);
     expect(await deposit("first")).toMatchObject({ status: "pending", checkoutUrl: expect.any(String) });
     expect(await withdraw("first")).toMatchObject({ amount: 500 });
+    expect(await get("/v1/exchange-rates")).toMatchObject({ status: 404, code: "exchange_rates_unknown" });
     expect(await get("/health/ready")).toMatchObject({ status: "up" });
     await stop();
     cleanups.pop();
+  });
+
+  it("shows the exchange rates once their service has answered, and goes on with them after it is gone", async () => {
+    const day = Math.floor(Date.now() / 1000);
+    const rates = await neighbour(() => ({
+      status: 200,
+      json: { result: "success", time_last_update_unix: day, time_next_update_unix: day + 86_400, base_code: "EUR", conversion_rates: { USD: 1.17, GBP: 0.87, CHF: 0.93 } },
+    }));
+    const { get } = await start({ EXCHANGE_RATE_API_URL: rates.url, EXCHANGE_RATE_API_KEY: "only-in-tests" });
+
+    await vi.waitFor(async () => expect(await get("/v1/exchange-rates")).toMatchObject({ base: "EUR", rates: { USD: 1.17, GBP: 0.87, CHF: 0.93 } }), PATIENT);
+    await rates.stop();
+    expect(await get("/v1/exchange-rates")).toMatchObject({ base: "EUR" });
+    expect(rates.received).toHaveLength(1);
   });
 
   it("limits its calls to the provider as the settings say, and every deposit ends once the provider is back", async () => {

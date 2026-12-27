@@ -26,6 +26,7 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 | `GET /v1/deposits/{id}` | The caller's deposit as it is now: `pending`, `succeeded` or `failed` with its reason |
 | `POST /v1/withdrawals` | Requests a withdrawal of `{"amount": ...}`: trading debits the credits, and the answer is `202` with the status link |
 | `GET /v1/withdrawals/{id}` | The caller's withdrawal as it is now, from `requested` to `paid_out`, `rejected`, `failed` or `refunded` |
+| `GET /v1/exchange-rates` | What one euro is worth in USD, GBP and CHF, for the wallet to show beside an amount; `404` while there are no rates (see "Exchange rates") |
 | `POST /v1/webhooks/payment-provider` | The provider's events, without a user token: the `Provider-Signature` must hold; the object is then read back from the provider and its state settles the deposit or withdrawal |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Probes, without a token; ready means the database answers and the broker takes the event consumers (one that is away does not count) |
 
@@ -101,17 +102,18 @@ way.
 
 ## Exchange rates
 
-Credits are EUR cents and every payment is in euros. For whoever thinks in another currency, payments keeps what one euro
-is worth in dollars, pounds and francs. The rates come from an outside service,
+Credits are EUR cents and every payment is in euros. For whoever thinks in another currency, the wallet also shows what
+an amount is about worth in dollars, pounds and francs. The rates come from an outside service,
 [ExchangeRate-API](https://www.exchangerate-api.com), the only one of the platform that is not ours, so nothing may
 depend on it:
 
 - No request waits for it. A loop of its own asks for the rates about once a day and stores them in
-  `shared.exchange_rates`, one row. All Pods share it, so a month takes about 30 of
+  `shared.exchange_rates`; `GET /v1/exchange-rates` reads that one row. All Pods share it, so a month takes about 30 of
   the 1,500 calls the free plan allows.
 - Its calls run under the policy of "Outgoing calls" with a limit and a circuit of their own. After a failure the last
   rates stay, a warning is logged, and the loop asks again after 10 to 20 minutes, then ever later, up to half a day.
-- Rates over a week old count as none.
+- Rates over a week old are shown no more: the answer is then `404` `exchange_rates_unknown`, as before the first ones,
+  and the wallet shows euros alone.
 - An answer counts only if it is for the euro, has all three currencies and every rate is between 0.2 and 5, so a mistake
   over there does not reach the page. It is never followed to another address.
 - The key goes in the `Authorization` header, only over https, and never into the address, which logs and traces keep.

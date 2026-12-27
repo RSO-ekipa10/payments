@@ -1,4 +1,5 @@
 import type { Deposit } from "../domain/deposit.js";
+import type { ExchangeRates } from "../domain/exchange-rates.js";
 import { isUuid } from "../domain/ids.js";
 import { isStorableText } from "../domain/text.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
@@ -65,6 +66,15 @@ const withdrawalSchema = {
   },
 } as const;
 
+const exchangeRatesSchema = {
+  type: "object",
+  properties: {
+    base: text,
+    rates: { type: "object", additionalProperties: { type: "number" } },
+    publishedAt: text,
+  },
+} as const;
+
 export const schemas = {
   health: {
     response: {
@@ -74,6 +84,7 @@ export const schemas = {
   },
   deposit: { response: { 200: depositSchema, 201: depositSchema, ...errorResponses } },
   withdrawal: { response: { 200: withdrawalSchema, 202: withdrawalSchema, ...errorResponses } },
+  exchangeRates: { response: { 200: exchangeRatesSchema, ...errorResponses } },
   webhook: { response: { 200: { type: "object", properties: { status: text } }, ...errorResponses } },
 } as const;
 
@@ -124,6 +135,8 @@ export function resourceId(value: unknown): string {
 const isoOrNull = (date: Date | null): string | null => date?.toISOString() ?? null;
 
 /** A deposit as the API shows it: no tenant, no key or digest, nothing of the provider's but the payment page. */
+export const exchangeRatesView = ({ rates, publishedAt }: ExchangeRates) => ({ base: "EUR", rates, publishedAt: publishedAt.toISOString() });
+
 export const depositView = (deposit: Deposit) => ({
   id: deposit.id,
   userId: deposit.userId,
