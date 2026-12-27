@@ -151,7 +151,8 @@
             "OTEL_EXPORTER_OTLP_ENDPOINT",
             "SERVICE_VERSION",
             "RUNTIME_CONFIG_DIR",
-            "FORCE_PAYOUT_FAILURE"
+            "FORCE_PAYOUT_FAILURE",
+            "LOG_LEVEL"
           ]
         }
       },

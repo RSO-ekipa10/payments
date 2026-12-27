@@ -159,6 +159,14 @@ describe("the runtime keys", () => {
     expect(property("runtime", "LOG_LEVEL").enum).toEqual([...LOG_LEVELS]);
   });
 
+  it("are never set through env, which would win over the file and hold them for good", () => {
+    expect(property("env").propertyNames?.not?.enum).toEqual(expect.arrayContaining(Object.keys(values.runtime)));
+    for (const file of ["values.yaml", "values-dev.yaml", "values-prod.yaml"]) {
+      const { env = {} } = parse(chart(file)) as { env?: Record<string, string> };
+      expect(Object.keys(env).filter((key) => key in values.runtime), file).toEqual([]);
+    }
+  });
+
   it("are texts, the only thing a parameter from outside the chart can be", () => {
     expect(property("runtime", "FORCE_PAYOUT_FAILURE")).toEqual({ type: "string", enum: ["true", "false"] });
     expect(Object.values(values.runtime).every((value) => typeof value === "string")).toBe(true);
