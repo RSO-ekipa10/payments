@@ -41,10 +41,10 @@ podAnnotations: {}
 # It is optional: without it the Pod starts, and the service names what it lacks.
 existingSecret: payments-env
 
-# Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
+# Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key. A key of `runtime`
+# is refused here: the environment wins over the file, so it could no longer change while the service runs.
 env:
   APP_ENV: production
-  LOG_LEVEL: info
   NATS_URL: nats://nats:4222
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_ISSUER: http://localhost:8081/realms/chance

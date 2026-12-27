@@ -233,7 +233,8 @@ infrastructure ones out; it then keeps data in memory and logs events.
 |---|---|---|
 | `SECRETS_DIR` | no | The directory with the secret settings as files, one per key (see below); the chart sets it. Without it they are environment variables too, as in a local run |
 | `APP_ENV` | no | `local` allows in-memory fallbacks; anything else requires every setting |
-| `PORT`, `LOG_LEVEL` | no | HTTP port (8080), log level |
+| `PORT` | no | HTTP port (8080) |
+| `LOG_LEVEL` | no | Runtime key: `fatal`, `error`, `warn`, `info` (the default), `debug`, `trace` or `silent`. In the cluster it is `runtime.LOG_LEVEL` of the chart; a variable is for a local run and wins over the file |
 | `METRICS_PORT` | no | Port of the listener that serves `GET /metrics` (9464; 1 to 65535); never the same as `PORT` (see "Metrics") |
 | `SERVICE_VERSION` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces (`unknown`). The image sets it itself, from its build argument `VERSION` (the commit) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent (see "Traces") |
@@ -266,7 +267,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
-| `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM, 0 to 15000 ms |
+| `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM (5000, with `APP_ENV=local` 0; 0 to 15000) |
 
 **Secrets are files in the cluster** (ADR-064): the Secret `payments-env` with `DATABASE_URL`, `PROVIDER_API_KEY`,
 `WEBHOOK_SECRET` and `KEYCLOAK_CLIENT_SECRET` is mounted read-only at `/run/secrets/app`, so child processes and anything
@@ -278,7 +279,7 @@ the Secret from the organization secret `PAYMENTS_ENV`, restarts the Pods when a
 The other settings are in the chart's ConfigMap, and the runtime keys (`LOG_LEVEL`, `FORCE_PAYOUT_FAILURE`) in
 `runtime.json` of a second ConfigMap, with the feature flags beside them in `flags.json`. It is mounted as a directory and
 watched, so both change without a restart. For the runtime keys the order is defaults, then the file, then the
-environment.
+environment, so the chart refuses them in `env`: there they could never change.
 
 **Changing a runtime key in the cluster** is a pull request in the repository `deployments`: `settings` of payments gets
 `"runtime.FORCE_PAYOUT_FAILURE": "true"` or `"runtime.LOG_LEVEL": debug`. The Pods read the new value within about a
