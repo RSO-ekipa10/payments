@@ -23,6 +23,13 @@ export interface ProviderConfig {
   webhookSecret: string;
 }
 
+/** The outside service with the exchange rates of the euro. */
+export interface ExchangeRatesConfig {
+  baseUrl: string;
+  /** A Secret. */
+  apiKey: string;
+}
+
 /** How the debit reaches trading. `address` is host:port, or the same after dns:///. */
 export type TradingAddress = { transport: "grpc"; address: string } | { transport: "rest"; baseUrl: string };
 
@@ -74,8 +81,10 @@ export interface Config {
   natsUrl: string | null;
   provider: ProviderConfig | null;
   trading: TradingConfig | null;
+  /** Null without the key, anywhere: the wallet then shows euros alone and nothing else changes. */
+  exchangeRates: ExchangeRatesConfig | null;
   /** The longest one HTTP attempt may take, by who is called. */
-  timeouts: { providerMs: number; tradingMs: number; keycloakMs: number };
+  timeouts: { providerMs: number; tradingMs: number; keycloakMs: number; exchangeRatesMs: number };
   /** Retries, circuit and concurrency limit of the calls to each of them (src/adapters/http/resilience.ts). */
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   checkout: CheckoutConfig;
@@ -235,6 +244,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ? { ...tradingAddress, tokenUrl, clientId: text("KEYCLOAK_CLIENT_ID") ?? "payments", clientSecret }
       : null;
 
+  // Optional, unlike the other two: no deposit or withdrawal needs it. The key goes along with every call, so only over
+  // https, except to a stand-in of a local run.
+  const ratesUrl = url("EXCHANGE_RATE_API_URL", isLocal ? ["http:", "https:"] : ["https:"], text("EXCHANGE_RATE_API_URL") ?? "https://v6.exchangerate-api.com");
+  const ratesKey = text("EXCHANGE_RATE_API_KEY");
+  if (ratesKey !== undefined && !/^[\x21-\x7e]+$/.test(ratesKey)) problems.push("EXCHANGE_RATE_API_KEY must be plain text without spaces");
+  const exchangeRates = ratesUrl !== null && ratesKey !== undefined ? { baseUrl: ratesUrl, apiKey: ratesKey } : null;
+
   // What a local run may leave out falls back to the local stand-ins above.
   const orLocal = (name: string, local: string, hint: string): string => required(name, hint) ?? local;
   const httpUrlOrLocal = (name: string, local: string, hint: string): string => url(name, ["http:", "https:"], orLocal(name, local, hint)) ?? local;
@@ -283,10 +299,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     natsUrl,
     provider,
     trading,
+    exchangeRates,
     timeouts: {
       providerMs: integer("PROVIDER_TIMEOUT_MS", 3000, 100, 60_000),
       tradingMs: integer("TRADING_TIMEOUT_MS", 3000, 100, 60_000),
       keycloakMs: integer("KEYCLOAK_TIMEOUT_MS", 3000, 100, 60_000),
+      exchangeRatesMs: integer("EXCHANGE_RATE_TIMEOUT_MS", 3000, 100, 60_000),
     },
     outgoing: {
       attempts: integer("OUTGOING_ATTEMPTS", 3, 1, 10),

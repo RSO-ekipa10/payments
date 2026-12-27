@@ -11,7 +11,8 @@ info:
       the body. Another tenant's or another user's deposit or withdrawal answers `404`, so nobody learns it exists.
     - **Amounts.** 1 credit = 1 EUR cent. An amount is one positive integer called `amount`, from 1 to 1 000 000, the
       same here, in the database, in the events, in the debit call and towards the provider. There is no conversion and
-      no currency field; the provider is always called in `EUR`.
+      no currency field; the provider is always called in `EUR`. `GET /v1/exchange-rates` is for the display alone: what an
+      amount is about worth in other currencies.
     - `POST /v1/deposits` and `POST /v1/withdrawals` need an `Idempotency-Key`. The same key with the same body from the
       same user answers with the resource the first call made; the same key with another body answers `422`
       `idempotency_key_reused`.
@@ -30,8 +31,8 @@ info:
     - New deposits and new withdrawals can each be paused, for everybody or for one organization: `503` `deposits_paused`
       or `withdrawals_paused` with `Retry-After`. Those that exist go on, can be read, and answer a repeat of their
       request as always.
-    - The gateway routes the prefixes `/v1/deposits`, `/v1/withdrawals` and `/v1/webhooks/payment-provider`; it does not
-      route the health paths.
+    - The gateway routes the prefixes `/v1/deposits`, `/v1/withdrawals`, `/v1/exchange-rates` and
+      `/v1/webhooks/payment-provider`; it does not route the health paths.
 servers:
   - url: http://localhost:8080
     description: Local run
@@ -40,6 +41,8 @@ tags:
     description: Buying credits on the provider's checkout page
   - name: Withdrawals
     description: Paying credits out, a saga that refunds when the payout fails
+  - name: Exchange rates
+    description: The euro in other currencies, for information only
   - name: Webhooks
     description: Calls of the payment provider
   - name: Health
@@ -370,6 +373,40 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /v1/exchange-rates:
+    get:
+      tags: [Exchange rates]
+      operationId: getExchangeRates
+      summary: Exchange rates of the euro
+      description: >-
+        Trader or tenant admin. How much one euro buys, to show an amount in another currency beside its euros. For
+        information only: every deposit and withdrawal is in euros. The rates come from an outside service once a day and
+        are kept, so an outage there changes nothing for a week; after that, and before the first ones, the answer is
+        `404` and a client shows euros alone.
+      responses:
+        '200':
+          description: The last rates, at most a week old
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRates'
+              example:
+                base: EUR
+                rates:
+                  USD: 1.1742
+                  GBP: 0.8731
+                  CHF: 0.9318
+                publishedAt: '2027-01-14T00:00:01.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
     get:
       tags: [Health]
@@ -575,6 +612,14 @@ components:
                 detail: No such withdrawal
                 instance: /v1/withdrawals/01a3185c-5000-7f4a-830a-760de6299119
                 code: withdrawal_not_found
+            exchange_rates_unknown:
+              value:
+                type: urn:chance:problem:exchange-rates-unknown
+                title: Not Found
+                status: 404
+                detail: There are no current exchange rates
+                instance: /v1/exchange-rates
+                code: exchange_rates_unknown
     PayloadTooLarge:
       description: The body is over 16 KiB (code `payload_too_large`)
       content:
@@ -893,6 +938,31 @@ components:
           type: [string, 'null']
           format: date-time
           description: Set for `paid_out`, `rejected` and `refunded`
+    ExchangeRates:
+      type: object
+      required: [base, rates, publishedAt]
+      properties:
+        base:
+          type: string
+          const: EUR
+        rates:
+          type: object
+          description: How much of each currency one euro buys
+          required: [USD, GBP, CHF]
+          properties:
+            USD:
+              type: number
+              exclusiveMinimum: 0
+            GBP:
+              type: number
+              exclusiveMinimum: 0
+            CHF:
+              type: number
+              exclusiveMinimum: 0
+        publishedAt:
+          type: string
+          format: date-time
+          description: The day of the rates, as their source dates them
     ProviderEvent:
       type: object
       description: The thin body of the provider's webhook, as the provider's contract defines it

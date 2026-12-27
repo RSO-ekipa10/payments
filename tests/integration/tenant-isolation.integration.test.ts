@@ -29,6 +29,7 @@ const UNKNOWN_ID = "018f3c1e-7a00-7000-8000-000000000404";
 
 let container: StartedPostgreSqlContainer;
 let pool: pg.Pool;
+let store: PostgresStore;
 let app: FastifyInstance;
 let keys: Awaited<ReturnType<typeof createTestKeys>>;
 
@@ -37,7 +38,7 @@ beforeAll(async () => {
   pool = createPool(container.getConnectionUri(), 4);
   const core = createCore();
   await runMigrations(pool, core.logger);
-  const store = new PostgresStore(pool, core.logger);
+  store = new PostgresStore(pool, core.logger);
   for (const tenant of [TENANT_A, TENANT_B]) await store.transaction((r) => r.tenants.provision(tenant, core.clock.now()));
   keys = await createTestKeys();
   app = buildApp({
@@ -99,11 +100,21 @@ async function keysApart(collection: string, table: string, key: string) {
   expect(idsOfB).not.toContain(ofA.body["id"]);
 }
 
+/** Nobody's data: both tenants read the one row, and it says nothing about either. */
+async function sameForAll() {
+  const rates = { USD: 1.17, GBP: 0.87, CHF: 0.93 };
+  await store.repositories.exchangeRates.save({ rates, publishedAt: new Date("2026-11-01T00:00:00.000Z"), nextAt: new Date("2026-11-02T00:00:00.000Z") });
+  for (const tenant of [TENANT_A, TENANT_B]) {
+    expect(await as(tenant, "GET", "/v1/exchange-rates")).toEqual({ status: 200, body: { base: "EUR", rates, publishedAt: "2026-11-01T00:00:00.000Z" } });
+  }
+}
+
 const cases: Record<string, () => Promise<void>> = {
   createDeposit: () => keysApart("/v1/deposits", "deposits", "same-key"),
   getDeposit: () => hiddenFromB("/v1/deposits", "deposits", "deposit-of-a"),
   createWithdrawal: () => keysApart("/v1/withdrawals", "withdrawals", "same-key"),
   getWithdrawal: () => hiddenFromB("/v1/withdrawals", "withdrawals", "withdrawal-of-a"),
+  getExchangeRates: sameForAll,
 };
 
 describe("a tenant never reaches another one's data", () => {

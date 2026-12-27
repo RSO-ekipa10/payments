@@ -1,6 +1,7 @@
 import type { ReceivedEvent } from "../domain/consumed-events.js";
 import type { Deposit } from "../domain/deposit.js";
 import type { CloudEvent } from "../domain/events.js";
+import type { ExchangeRates } from "../domain/exchange-rates.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
 import type { FlagName } from "./flags.js";
 
@@ -108,12 +109,20 @@ export interface WithdrawalRepository {
   claimPayoutDue(now: Date, limit: number): Promise<Withdrawal[]>;
 }
 
+/** The last exchange rates; only the newest are kept. */
+export interface ExchangeRateRepository {
+  latest(): Promise<ExchangeRates | null>;
+  /** Replaces the stored ones, unless those were published later. */
+  save(rates: ExchangeRates): Promise<void>;
+}
+
 /** The repositories of the shared schema. */
 export interface Repositories {
   outbox: OutboxRepository;
   inbox: InboxRepository;
   providerEvents: ProviderEventRepository;
   tenants: TenantRegistryRepository;
+  exchangeRates: ExchangeRateRepository;
 }
 
 /** The shared repositories, plus the deposits and withdrawals of one tenant. */
@@ -218,6 +227,11 @@ export interface PaymentProvider {
   createPayout(input: CreatePayoutInput): Promise<ProviderPayout>;
   /** Null for a payout the provider no longer knows: it is lost and counts as failed. */
   getPayout(id: string): Promise<ProviderPayout | null>;
+}
+
+/** An outside service that knows the exchange rates of the euro. Throws when it has none to give. */
+export interface ExchangeRateSource {
+  latest(): Promise<ExchangeRates>;
 }
 
 // Trading's debit, over REST (contracts/trading-debit.openapi.yaml) or gRPC (contracts/external/trading-debit.proto),

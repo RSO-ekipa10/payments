@@ -1,8 +1,9 @@
 import type pg from "pg";
 import { isUuid } from "../../domain/ids.js";
 import type { Deposit } from "../../domain/deposit.js";
+import type { ExchangeRates } from "../../domain/exchange-rates.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
-import type { DepositRepository, InboxRepository, Logger, ProviderEventRepository, TenantRegistryRepository, WithdrawalRepository } from "../../usecases/ports.js";
+import type { DepositRepository, ExchangeRateRepository, InboxRepository, Logger, ProviderEventRepository, TenantRegistryRepository, WithdrawalRepository } from "../../usecases/ports.js";
 import { provisionTenantSchema } from "./migrate.js";
 import { Table } from "./table.js";
 
@@ -49,6 +50,29 @@ export const providerEventRepository = (db: Queryable): ProviderEventRepository 
       at,
     ]),
   purgeReceived: (olderThan) => purge(db, "shared.provider_events", "received_at", olderThan),
+});
+
+interface ExchangeRateRow {
+  rates: ExchangeRates["rates"];
+  published_at: Date;
+  next_at: Date;
+}
+
+export const exchangeRateRepository = (db: Queryable): ExchangeRateRepository => ({
+  async latest() {
+    const { rows } = await db.query<ExchangeRateRow>("SELECT rates, published_at, next_at FROM shared.exchange_rates WHERE base = 'EUR'");
+    const row = rows[0];
+    return row === undefined ? null : { rates: row.rates, publishedAt: row.published_at, nextAt: row.next_at };
+  },
+  // The condition is for two Pods that ask at the same time: the older answer never replaces the newer one.
+  async save({ rates, publishedAt, nextAt }) {
+    await db.query(
+      `INSERT INTO shared.exchange_rates AS known (base, rates, published_at, next_at) VALUES ('EUR', $1, $2, $3)
+       ON CONFLICT (base) DO UPDATE SET rates = excluded.rates, published_at = excluded.published_at, next_at = excluded.next_at
+       WHERE known.published_at <= excluded.published_at`,
+      [JSON.stringify(rates), publishedAt, nextAt],
+    );
+  },
 });
 
 /** `provision` needs the connection of an open transaction: over the pool each statement would go to another one. */

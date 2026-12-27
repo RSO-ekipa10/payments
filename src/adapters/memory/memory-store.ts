@@ -1,5 +1,6 @@
 import { isUuid } from "../../domain/ids.js";
 import type { Deposit } from "../../domain/deposit.js";
+import type { ExchangeRates } from "../../domain/exchange-rates.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
 import { TenantNotReady } from "../../usecases/errors.js";
 import type { DepositRepository, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
@@ -17,9 +18,10 @@ export interface MemoryState {
   providerEvents: { id: string; type: string; objectId: string; at: Date }[];
   /** The tenants with a "schema", by id in lower case. */
   tenants: Map<string, TenantRows>;
+  exchangeRates: ExchangeRates | null;
 }
 
-const emptyState = (): MemoryState => ({ outbox: [], inbox: [], providerEvents: [], tenants: new Map() });
+const emptyState = (): MemoryState => ({ outbox: [], inbox: [], providerEvents: [], tenants: new Map(), exchangeRates: null });
 
 /** Like DELETE ... WHERE at < olderThan: removes in place and says how many went. */
 function removeOlder<T>(rows: T[], at: (row: T) => Date | null, olderThan: Date): number {
@@ -85,6 +87,14 @@ function sharedRepositories(state: () => MemoryState): Repositories {
         if (!isUuid(tenantId)) return Promise.reject(new Error("A tenant id must be a UUID"));
         const id = tenantId.toLowerCase();
         if (!state().tenants.has(id)) state().tenants.set(id, { deposits: [], withdrawals: [] });
+        return Promise.resolve();
+      },
+    },
+    exchangeRates: {
+      latest: () => Promise.resolve(structuredClone(state().exchangeRates)),
+      save(rates) {
+        const known = state().exchangeRates;
+        if (known === null || known.publishedAt <= rates.publishedAt) state().exchangeRates = structuredClone(rates);
         return Promise.resolve();
       },
     },

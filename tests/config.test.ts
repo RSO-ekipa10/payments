@@ -43,7 +43,7 @@ describe("loadConfig", () => {
       databasePoolMax: 5,
       databaseStatementTimeoutMs: 5000,
       load: { maxInFlight: 100, maxInFlightPerTenant: 50, maxEventLoopDelayMs: 500 },
-      timeouts: { providerMs: 3000, tradingMs: 3000, keycloakMs: 3000 },
+      timeouts: { providerMs: 3000, tradingMs: 3000, keycloakMs: 3000, exchangeRatesMs: 3000 },
       outgoing: { attempts: 3, retryInitialMs: 250, retryMaxMs: 2000, budgetMs: 6000, breakerOpenMs: 10_000, maxConcurrent: 10 },
       localTenantIds: [],
       forcePayoutFailure: false,
@@ -152,12 +152,27 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, DEPOSIT_SUCCESS_URL: "https://someone@chance.example/deposits/success" })).toEqual([expect.stringContaining("DEPOSIT_SUCCESS_URL must be a URL")]);
   });
 
+  it("runs without the key of the exchange rates, and sends it only over https unless the run is local", () => {
+    const key = "the-rates-key-itself";
+    expect(loadConfig(production).exchangeRates).toBeNull();
+    expect(loadConfig({ APP_ENV: "local" }).exchangeRates).toBeNull();
+    expect(loadConfig({ ...production, EXCHANGE_RATE_API_KEY: key }).exchangeRates).toEqual({ baseUrl: "https://v6.exchangerate-api.com", apiKey: key });
+
+    const plain = { EXCHANGE_RATE_API_KEY: key, EXCHANGE_RATE_API_URL: "http://localhost:9999" };
+    expect(problemsOf({ ...production, ...plain })).toEqual(["EXCHANGE_RATE_API_URL must be a URL starting with https://"]);
+    expect(loadConfig({ APP_ENV: "local", ...plain }).exchangeRates).toEqual({ baseUrl: plain.EXCHANGE_RATE_API_URL, apiKey: key });
+
+    const twoLines = problemsOf({ ...production, EXCHANGE_RATE_API_KEY: "first\nsecond" });
+    expect(twoLines).toEqual(["EXCHANGE_RATE_API_KEY must be plain text without spaces"]);
+  });
+
   it("takes the policy of the outgoing calls from the environment", () => {
     const env = {
       ...production,
       PROVIDER_TIMEOUT_MS: "2000",
       TRADING_TIMEOUT_MS: "1500",
       KEYCLOAK_TIMEOUT_MS: "1000",
+      EXCHANGE_RATE_TIMEOUT_MS: "4000",
       OUTGOING_ATTEMPTS: "2",
       OUTGOING_RETRY_INITIAL_MS: "50",
       OUTGOING_RETRY_MAX_MS: "500",
@@ -166,7 +181,7 @@ describe("loadConfig", () => {
       OUTGOING_CONCURRENCY: "4",
     };
     expect(loadConfig(env)).toMatchObject({
-      timeouts: { providerMs: 2000, tradingMs: 1500, keycloakMs: 1000 },
+      timeouts: { providerMs: 2000, tradingMs: 1500, keycloakMs: 1000, exchangeRatesMs: 4000 },
       outgoing: { attempts: 2, retryInitialMs: 50, retryMaxMs: 500, budgetMs: 0, breakerOpenMs: 5000, maxConcurrent: 4 },
     });
   });
