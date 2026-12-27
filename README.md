@@ -116,6 +116,7 @@ depend on it:
   and the wallet shows euros alone.
 - An answer counts only if it is for the euro, has all three currencies and every rate is between 0.2 and 5, so a mistake
   over there does not reach the page. It is never followed to another address.
+- A shutdown does not wait for a call to it.
 - The key goes in the `Authorization` header, only over https, and never into the address, which logs and traces keep.
   Nothing about a user or an organization is sent.
 

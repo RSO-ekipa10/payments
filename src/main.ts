@@ -266,6 +266,8 @@ async function main(): Promise<void> {
       drain: () => {
         shuttingDown = true;
         recheck?.cancel();
+        // Not waited for: a call to a silent service can outlast the shutdown, and a refresh cut short loses nothing.
+        void rates?.stop();
       },
       // The API first: a scrape that comes while it closes still reads the requests that were in flight.
       closeServer: async () => {
@@ -274,7 +276,7 @@ async function main(): Promise<void> {
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
-        await Promise.all([jobs.stop(), rates?.stop()]);
+        await jobs.stop();
         // Only now: the job may have been in the middle of a debit.
         closeTrading();
         runtimeConfig.stop();

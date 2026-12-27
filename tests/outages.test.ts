@@ -392,7 +392,7 @@ describe("the running service while its neighbours fail", () => {
   it("takes deposits and withdrawals while the exchange rates' service is silent, and ends in time in the middle of a call", async () => {
     const rates = await neighbour(() => ({ status: 200 }));
     rates.state = "silent";
-    const { get, deposit, withdraw, stop } = await start({ EXCHANGE_RATE_API_URL: rates.url, EXCHANGE_RATE_API_KEY: "only-in-tests", OUTGOING_ATTEMPTS: "1", EXCHANGE_RATE_TIMEOUT_MS: "4000" });
+    const { get, deposit, withdraw, stop } = await start({ EXCHANGE_RATE_API_URL: rates.url, EXCHANGE_RATE_API_KEY: "only-in-tests", EXCHANGE_RATE_TIMEOUT_MS: "60000" });
 
     await vi.waitFor(() => expect(rates.received).toHaveLength(1), PATIENT);
     expect(await deposit("first")).toMatchObject({ status: "pending", checkoutUrl: expect.any(String) });
