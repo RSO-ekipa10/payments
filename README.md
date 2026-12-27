@@ -114,8 +114,9 @@ depend on it:
   rates stay, a warning is logged, and the loop asks again after 10 to 20 minutes, then ever later, up to half a day.
 - Rates over a week old are shown no more: the answer is then `404` `exchange_rates_unknown`, as before the first ones,
   and the wallet shows euros alone.
-- An answer counts only if it is for the euro, has all three currencies and every rate is between 0.2 and 5, so a mistake
-  over there does not reach the page. It is never followed to another address.
+- An answer counts only if it is for the euro, has all three currencies, every rate is between 0.2 and 5 and its date is
+  not in the future, so a mistake over there does not reach the page. Older rates never replace newer ones, and the loop
+  asks again after two days at the latest, whatever the answer promises. It is never followed to another address.
 - A shutdown does not wait for a call to it.
 - The key goes in the `Authorization` header, only over https, and never into the address, which logs and traces keep.
   Nothing about a user or an organization is sent.
