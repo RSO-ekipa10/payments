@@ -47,7 +47,7 @@ describe("JobRunner", () => {
     expect(saga.providerEvents().map((row) => row.id)).toEqual(["recent"]);
   });
 
-  it("looks for refunds that never came once a day", async () => {
+  it("looks for withdrawals that wait too long once a day", async () => {
     const saga = await setupSaga();
     const { withdrawal } = await requestWithdrawal(saga.deps, tenantCaller(), { idempotencyKey: "k", amount: 100 });
     saga.settings.payoutsFail = true;

@@ -3,7 +3,7 @@ import type { Deposit } from "../../src/domain/deposit.js";
 import { markRefunded } from "../../src/domain/withdrawal.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
-import { DEBIT_ALERT_ATTEMPTS, DEPOSIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, REFUND_ALERT_MS, checkDeposits, reportMissingRefunds, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
+import { DEBIT_ALERT_ATTEMPTS, DEPOSIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, WAITING_ALERT_MS, checkDeposits, reportWaitingWithdrawals, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -609,23 +609,41 @@ describe("sendPayouts", () => {
   });
 });
 
-describe("reportMissingRefunds", () => {
-  it("calls a person for a failed withdrawal that nobody refunded within an hour, and for no other", async () => {
+describe("reportWaitingWithdrawals", () => {
+  it("calls a person for a failed withdrawal that nobody refunded within an hour, and for no paid one", async () => {
     const saga = await setupSaga();
     const { id } = await debitedWithdrawal(saga);
     saga.settings.payoutsFail = true;
     await sendPayouts(saga.deps, BATCH);
     saga.settings.payoutsFail = false;
     await debitedWithdrawal(saga);
-    saga.clock.advanceMs(REFUND_ALERT_MS);
-    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(0);
+    await sendPayouts(saga.deps, BATCH);
+    saga.provider.settlePayouts();
+    saga.clock.advanceMs(PAYOUT_POLL_MS);
+    await sendPayouts(saga.deps, BATCH);
+    saga.clock.advanceMs(WAITING_ALERT_MS - PAYOUT_POLL_MS);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
 
     saga.clock.advanceMs(1);
-    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
     expect(errorLines(saga).map((line) => line.fields)).toEqual([expect.objectContaining({ needsPerson: true, tenantId: TENANT_A, withdrawalId: id })]);
 
     await saga.store.tenantTransaction(TENANT_A, async (repos) => repos.withdrawals.save(markRefunded((await repos.withdrawals.get(id))!, saga.clock.now())));
-    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(0);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+  });
+
+  it("calls one for a payout that the provider keeps pending, however often it was looked at", async () => {
+    const saga = await setupSaga();
+    const { id } = await debitedWithdrawal(saga);
+    for (let looks = 0; looks < 3; looks += 1) {
+      await sendPayouts(saga.deps, BATCH);
+      expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+      saga.clock.advanceMs(WAITING_ALERT_MS / 3);
+    }
+    saga.clock.advanceMs(1);
+    await sendPayouts(saga.deps, BATCH);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
+    expect(errorLines(saga)).toEqual([expect.objectContaining({ message: expect.stringContaining("not settled"), fields: expect.objectContaining({ needsPerson: true, withdrawalId: id }) })]);
   });
 
   it("goes on with the other tenants when one cannot be read", async () => {
@@ -633,11 +651,11 @@ describe("reportMissingRefunds", () => {
     await debitedWithdrawal(saga);
     saga.settings.payoutsFail = true;
     await sendPayouts(saga.deps, BATCH);
-    saga.clock.advanceMs(REFUND_ALERT_MS + 1);
+    saga.clock.advanceMs(WAITING_ALERT_MS + 1);
     const list = saga.store.repositories.tenants.list.bind(saga.store.repositories.tenants);
     saga.store.repositories.tenants.list = async () => ["018f3c1e-7a00-7000-8000-0000000000cc", ...(await list())];
 
-    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
   });
 });
 

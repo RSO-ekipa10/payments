@@ -32,8 +32,8 @@ export const PAYOUT_ALERT_ATTEMPTS = 60;
 export const DEBIT_ALERT_ATTEMPTS = 10;
 /** The same for the check of a deposit, about an hour of failures: its user may have paid and waits for the credits. */
 export const DEPOSIT_ALERT_ATTEMPTS = 20;
-/** A refund takes a second or two. After this long its event got lost on the way, and nothing else would notice. */
-export const REFUND_ALERT_MS = 3_600_000;
+/** A payout and a refund take seconds. After this long one got stuck at the provider or lost on the way to trading. */
+export const WAITING_ALERT_MS = 3_600_000;
 /** Waits after a provider failure: 5 s, doubling up to 5 minutes. */
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 300_000;
@@ -301,23 +301,25 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
 }
 
 /**
- * Calls a person for every withdrawal that failed over an hour ago and was not refunded: its credits are taken and its
- * money was not paid. Returns how many there are, at most `limit` of each tenant.
+ * Calls a person for every withdrawal whose credits are taken and that got neither its money nor its refund for an hour.
+ * The steps that fail count their attempts; a payout that stays pending and a refund that never comes fail at nothing.
+ * Returns how many there are, at most `limit` of each tenant.
  */
-export async function reportMissingRefunds(deps: Pick<PaymentsDeps, "store" | "clock" | "logger">, limit: number): Promise<number> {
-  const before = addMs(deps.clock.now(), -REFUND_ALERT_MS);
-  let missing = 0;
+export async function reportWaitingWithdrawals(deps: Pick<PaymentsDeps, "store" | "clock" | "logger">, limit: number): Promise<number> {
+  const before = addMs(deps.clock.now(), -WAITING_ALERT_MS);
+  let waiting = 0;
   for (const tenantId of await deps.store.repositories.tenants.list()) {
     try {
-      for (const { id, updatedAt } of await deps.store.tenantTransaction(tenantId, (repos) => repos.withdrawals.listUnrefunded(before, limit))) {
-        missing += 1;
-        deps.logger.error({ needsPerson: true, tenantId, withdrawalId: id, failedAt: updatedAt.toISOString() }, "A failed withdrawal was never refunded: its credits are gone until trading gives them back");
+      for (const { id, status, createdAt } of await deps.store.tenantTransaction(tenantId, (repos) => repos.withdrawals.listWaiting(before, limit))) {
+        waiting += 1;
+        const what = status === "failed" ? "A failed withdrawal was never refunded: its credits are gone until trading gives them back" : "A payout is not settled: the credits are taken, and the provider has not paid yet";
+        deps.logger.error({ needsPerson: true, tenantId, withdrawalId: id, createdAt: createdAt.toISOString() }, what);
       }
     } catch (error) {
-      deps.logger.warn({ err: error, tenantId }, "The refunds of a tenant could not be looked through");
+      deps.logger.warn({ err: error, tenantId }, "The waiting withdrawals of a tenant could not be looked through");
     }
   }
-  return missing;
+  return waiting;
 }
 
 /** One pass of every job; a count at the batch size means more may be waiting. */

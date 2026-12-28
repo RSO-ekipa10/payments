@@ -226,8 +226,9 @@ export function withdrawalRepository(db: Queryable, tenantId: string): Withdrawa
     ...rows,
     claimDebitDue: due("requested", "next_debit_at"),
     claimPayoutDue: due("debited", "next_payout_at"),
-    // Read once a day, so it needs no index. Nothing touches a failed one before its refund: updated_at is when it failed.
-    listUnrefunded: (before, limit) => many(`${select} WHERE status = 'failed' AND updated_at < $1 ORDER BY updated_at, id LIMIT $2`, [before, limit]),
+    // Read once a day, so it needs no index. updated_at is when one failed, but moves with every look at a payout.
+    listWaiting: (before, limit) =>
+      many(`${select} WHERE (status = 'failed' AND updated_at < $1) OR (status = 'debited' AND created_at < $1) ORDER BY created_at, id LIMIT $2`, [before, limit]),
     countSince,
   };
 }

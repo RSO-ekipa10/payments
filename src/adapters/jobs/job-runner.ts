@@ -1,4 +1,4 @@
-import { reportMissingRefunds, runDueWork } from "../../usecases/jobs.js";
+import { reportWaitingWithdrawals, runDueWork } from "../../usecases/jobs.js";
 import type { JobCounts, Stopped } from "../../usecases/jobs.js";
 import type { PaymentsDeps } from "../../usecases/ports.js";
 import { PollingLoop, atMostEvery } from "../polling-loop.js";
@@ -16,21 +16,21 @@ export interface JobRunnerOptions {
   retentionMs?: number;
   /** The least time between two purges of those ids; an hour when not given. */
   purgeEveryMs?: number;
-  /** The least time between two looks for refunds that never came; a day when not given, like the window of the alert. */
-  refundsEveryMs?: number;
+  /** The least time between two looks for withdrawals that wait too long; a day when not given, like the window of the alert. */
+  reportEveryMs?: number;
 }
 
 /**
  * Runs the background jobs (src/usecases/jobs.ts) in a loop: again at once after a full batch, after pollMs otherwise,
  * backing off when a pass fails. After a pass it deletes the old ids of the inbox and of the webhooks, and once a day it
- * looks for refunds that never came. One runner per process; replicas are kept apart by the jobs' leases, not here.
+ * looks for withdrawals that wait too long. One runner per process; replicas are kept apart by the jobs' leases, not here.
  */
 export class JobRunner {
   private readonly batchSize: number;
   private readonly loop: PollingLoop;
   /** Deletes the ids past the retention, unless the last purge (a failed one too) was less than purgeEveryMs ago. */
   readonly purgeIfDue: () => Promise<number>;
-  private readonly lookForRefundsIfDue: () => Promise<number>;
+  private readonly reportIfDue: () => Promise<number>;
 
   constructor(private readonly options: JobRunnerOptions) {
     this.batchSize = options.batchSize ?? 20;
@@ -42,7 +42,7 @@ export class JobRunner {
       if (purged > 0) logger.info({ purged }, "Deleted old ids of consumed events and webhooks");
       return purged;
     });
-    this.lookForRefundsIfDue = atMostEvery(options.refundsEveryMs ?? 24 * 3_600_000, () => clock.now().getTime(), () => reportMissingRefunds(options.deps, this.batchSize));
+    this.reportIfDue = atMostEvery(options.reportEveryMs ?? 24 * 3_600_000, () => clock.now().getTime(), () => reportWaitingWithdrawals(options.deps, this.batchSize));
     this.loop = new PollingLoop({
       name: "background jobs",
       logger,
@@ -53,7 +53,7 @@ export class JobRunner {
         return Math.max(counts.deposits, counts.debits, counts.payouts) >= this.batchSize ? "more" : "idle";
       },
       afterPass: async () => {
-        await this.lookForRefundsIfDue();
+        await this.reportIfDue();
         await this.purgeIfDue();
       },
     });

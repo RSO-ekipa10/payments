@@ -248,7 +248,7 @@ describe("withdrawals", () => {
     });
   });
 
-  it("that failed are found until they are refunded, the oldest first", async () => {
+  it("that wait are found until they are refunded or paid, the oldest first", async () => {
     const tenant = "018f3c1e-7a00-7000-8000-0000000000f2";
     await store.transaction((r) => r.tenants.provision(tenant, NOW));
     const failed = (n: number, at: Date) =>
@@ -260,10 +260,14 @@ describe("withdrawals", () => {
       const refunded = failed(54, minutes(1));
       await r.withdrawals.insert(refunded);
       await r.withdrawals.save(markRefunded(refunded, minutes(1)));
+      const debited = (n: number, at: Date) =>
+        markDebited(newWithdrawal({ id: id(n), tenantId: tenant, userId: "u", amount: 10, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now: at }), minutes(5));
+      await r.withdrawals.insert(debited(55, minutes(-1)));
+      await r.withdrawals.insert(debited(56, minutes(3)));
     });
-    const found = (limit: number) => store.tenantTransaction(tenant, async (r) => (await r.withdrawals.listUnrefunded(minutes(3), limit)).map((row) => row.id));
-    expect(await found(10)).toEqual([id(52), id(51)]);
-    expect(await found(1)).toEqual([id(52)]);
+    const found = (limit: number) => store.tenantTransaction(tenant, async (r) => (await r.withdrawals.listWaiting(minutes(3), limit)).map((row) => row.id));
+    expect(await found(10)).toEqual([id(55), id(51), id(52)]);
+    expect(await found(1)).toEqual([id(55)]);
   });
 
   it("are counted since a moment, the rejected ones too", async () => {
