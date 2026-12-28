@@ -16,7 +16,7 @@ are never edited here.
 
 | Copy | Origin | SHA-256 |
 |---|---|---|
-| `external/trading-debit.proto` | `trading`, `contracts/trading-debit.proto` | `d68e53f40184b1edf6eb2fb1c062c1e84987392bd3f1ff986ac437cb95de3cbd` |
+| `external/trading-debit.proto` | `trading`, `contracts/trading-debit.proto` | `07b7c93eee5dc93ba769e887790f879f210db935d9dc61b3739513ed95eb73b0` |
 
 To take a newer version, download the file again and replace its checksum; a test fails when the two do not belong
 together:

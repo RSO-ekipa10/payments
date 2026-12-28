@@ -82,14 +82,14 @@ async function onCheckoutSession({ repos, deps, recordId, eventId, trigger, now 
   const deposit = await repos.deposits.get(recordId, { forUpdate: true });
   const sessionOfOther = deposit !== null && deposit.providerSessionId !== null && deposit.providerSessionId !== session.id;
   if (deposit === null || sessionOfOther || deposit.amount !== session.amount) {
-    deps.logger.error({ eventId, depositId: recordId }, "A checkout session does not match the deposit it names");
+    deps.logger.error({ needsPerson: true, eventId, depositId: recordId }, "A checkout session does not match the deposit it names");
     return "ignored";
   }
   const verdict = depositVerdictOf(session.status);
   if (verdict === null) return "ignored";
   if (deposit.status !== "pending") {
     if (deposit.status === "failed" && verdict.to === "succeeded") {
-      deps.logger.error({ eventId, depositId: deposit.id, reason: deposit.failureReason }, "A failed deposit was paid after all: someone has to decide by hand");
+      deps.logger.error({ needsPerson: true, eventId, depositId: deposit.id, reason: deposit.failureReason }, "A failed deposit was paid after all: someone has to decide by hand");
     }
     return "ignored";
   }
@@ -103,14 +103,14 @@ async function onPayout({ repos, deps, recordId, eventId, trigger, now }: Settli
   const withdrawal = await repos.withdrawals.get(recordId, { forUpdate: true });
   const payoutOfOther = withdrawal !== null && withdrawal.providerPayoutId !== null && withdrawal.providerPayoutId !== payout.id;
   if (withdrawal === null || payoutOfOther || withdrawal.amount !== payout.amount || withdrawal.userId !== payout.destination) {
-    deps.logger.error({ eventId, withdrawalId: recordId }, "A payout does not match the withdrawal it names");
+    deps.logger.error({ needsPerson: true, eventId, withdrawalId: recordId }, "A payout does not match the withdrawal it names");
     return "ignored";
   }
   const verdict = payoutVerdictOf(payout.status);
   if (verdict === null) return "ignored";
   if (withdrawal.status !== "debited") {
     if ((withdrawal.status === "failed" || withdrawal.status === "refunded") && verdict.to === "paid_out") {
-      deps.logger.error({ eventId, withdrawalId: withdrawal.id, status: withdrawal.status }, "A payout was paid for a failed withdrawal: the user may be paid twice, someone has to decide by hand");
+      deps.logger.error({ needsPerson: true, eventId, withdrawalId: withdrawal.id, status: withdrawal.status }, "A payout was paid for a failed withdrawal: the user may be paid twice, someone has to decide by hand");
     }
     return "ignored";
   }

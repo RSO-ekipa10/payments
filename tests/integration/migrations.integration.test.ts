@@ -298,7 +298,7 @@ describe("while an update runs two versions", () => {
       expect(report.tenants).toEqual({ [tenantSchemaName(behind)]: ["002_correlation_id.sql", "003_traceparent.sql"] });
       expect(await schemaExists(tenantSchemaName(lost))).toBe(false);
       expect(await tables(tenantSchemaName(half))).toEqual([]);
-      expect(lines.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([lost, half].map((id) => ({ schema: tenantSchemaName(id) })));
+      expect(lines.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([lost, half].map((id) => ({ needsPerson: true, schema: tenantSchemaName(id) })));
     } finally {
       await pool.query("DELETE FROM shared.tenant_registry WHERE tenant_id = ANY($1)", [[lost, half]]);
     }

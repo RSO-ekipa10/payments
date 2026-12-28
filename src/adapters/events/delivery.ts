@@ -35,7 +35,7 @@ export function handleDelivery(delivery: Delivery, handler: ConsumedEventHandler
   return processInTrace(delivery, async (handling) => {
     const drop = (why: string, error = new UnprocessableEvent(why), fields: object = {}): DeliveryResult => {
       handling.failed(error);
-      logger.error({ subject, ...fields }, `${why}; dropping it`);
+      logger.error({ needsPerson: true, subject, ...fields }, `${why}; dropping it`);
       delivery.term(why);
       return "dropped";
     };

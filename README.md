@@ -485,6 +485,12 @@ service of the platform.
   `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. `networkPolicy.egress.traces` names the namespace and the port of the
   store, which may need a rule of its own that lets this namespace in.
 
+## Lines that need a person
+
+`needsPerson: true` stands in every error line about something the service will not repair by itself: a payment that does not
+fit its deposit or withdrawal, a payout that may have been paid twice or is lost, a debit or payout that keeps failing, an
+event that is dropped, a schema that is gone. Such a line may come only once, so one is enough for an alert.
+
 ## Run and test
 
 ```bash

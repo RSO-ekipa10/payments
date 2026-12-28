@@ -181,7 +181,7 @@ export function retryDebits(deps: PaymentsDeps, batchSize: number, stopped = nev
       if (outcome.kind !== "unknown" && outcome.kind !== "not_sent") {
         deps.logger.info(fields, "A debit was repeated");
       } else if (after.debitAttempts >= DEBIT_ALERT_ATTEMPTS) {
-        deps.logger.error({ ...fields, reason: outcome.reason }, "A debit keeps failing and its withdrawal stays requested: this needs a look");
+        deps.logger.error({ needsPerson: true, ...fields, reason: outcome.reason }, "A debit keeps failing and its withdrawal stays requested: this needs a look");
       } else {
         deps.logger.warn({ ...fields, reason: outcome.reason }, "A debit was repeated without a result");
       }
@@ -248,7 +248,7 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
   const later = (error: unknown) =>
     onDebitedWithdrawal(deps, withdrawal, async (repos, current, now) => {
       if (current.payoutAttempts + 1 >= PAYOUT_ALERT_ATTEMPTS) {
-        deps.logger.error({ withdrawalId: current.id, attempts: current.payoutAttempts + 1 }, "A payout step keeps failing; the credits stay debited and the job keeps trying: this needs a look");
+        deps.logger.error({ needsPerson: true, withdrawalId: current.id, attempts: current.payoutAttempts + 1 }, "A payout step keeps failing; the credits stay debited and the job keeps trying: this needs a look");
       }
       const at = addMs(now, backoffMs(current.payoutAttempts, RETRY_BASE_MS, RETRY_MAX_MS));
       await repos.withdrawals.save(guardDomain(() => recordPayoutAttempt(current, { at, error: reasonOf(error) }, now)));
@@ -288,7 +288,7 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
     await apply(payout);
     return;
   }
-  deps.logger.error({ withdrawalId: withdrawal.id, payoutId: withdrawal.providerPayoutId }, "The provider no longer knows the payout: it is lost and counts as failed");
+  deps.logger.error({ needsPerson: true, withdrawalId: withdrawal.id, payoutId: withdrawal.providerPayoutId }, "The provider no longer knows the payout: it is lost and counts as failed");
   await onDebitedWithdrawal(deps, withdrawal, (repos, current, now) => settle(repos, current, { to: "failed", reason: "payout_lost" }, now).then(() => undefined));
 }
 
