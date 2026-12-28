@@ -101,6 +101,8 @@ env:
   # How long the PAYMENTS stream keeps a message and the outbox a published row. Keep it the same in every service: a
   # service deployed later reads the older events from the streams.
   STREAM_MAX_AGE_DAYS: "30"
+  # Its room in the store of the broker (1 GiB), which reserves it: the streams of all services have to fit in together.
+  STREAM_MAX_MIB: "192"
   # The mounted runtime file is also read this often: a ConfigMap update swaps a link, which a watch can miss.
   RUNTIME_CONFIG_POLL_MS: "10000"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the

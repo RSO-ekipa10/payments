@@ -218,7 +218,9 @@ say.
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
-the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). While NATS is away a publish fails after 3 s without a
+the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). The stream has a size of its own (`STREAM_MAX_MIB`): a flood of
+events stops this service's publishing at most, not everybody's, and what no longer fits waits in the outbox. A stream that
+is gone, because the broker came back without its disk, is made again at the next event. While NATS is away a publish fails after 3 s without a
 connection or 5 s without an acknowledgement: the events wait in the outbox, and the relay tries again after a growing
 pause of up to 30 s, as the consumers do. A consumer that stops finishes the event in hand and gives the ones it had
 fetched back to NATS, so the next instance gets them at once.
@@ -299,6 +301,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.FORCE_PAYOUT_FAILURE` of the chart, never an environment variable |
 | `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
 | `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
+| `STREAM_MAX_MIB` | no | The room of the PAYMENTS stream in the broker's store, in MiB (192; 1 to 1024). The broker reserves it, so the streams of all services have to fit into the store together |
 | `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM (5000, with `APP_ENV=local` 0; 0 to 15000) |

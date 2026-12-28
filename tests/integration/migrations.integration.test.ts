@@ -130,7 +130,7 @@ describe("the shared migrations", () => {
 
       await runMigrations(upgraded, logger, older);
       await write(1);
-      await expect(runMigrations(upgraded, logger)).resolves.toMatchObject({ shared: ["002_outbox_traceparent.sql", "003_exchange_rates.sql"] });
+      await expect(runMigrations(upgraded, logger)).resolves.toMatchObject({ shared: ["002_outbox_traceparent.sql", "003_exchange_rates.sql", "004_outbox_purge_index.sql"] });
       await write(2);
       await expect(runMigrations(upgraded, logger, older)).resolves.toEqual({ shared: [], tenants: {} });
 

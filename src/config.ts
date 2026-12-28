@@ -5,6 +5,7 @@
 // environment; the watcher of RUNTIME_CONFIG_DIR/runtime.json changes them while the service runs.
 
 import type { ResilienceSettings } from "./adapters/http/resilience.js";
+import { DEFAULT_STREAM_MAX_MIB } from "./adapters/retention.js";
 import type { OpenDepositLimits } from "./usecases/ports.js";
 import { isUuid } from "./domain/ids.js";
 import { SecretFilesError, withSecretFiles } from "./secret-files.js";
@@ -111,6 +112,8 @@ export interface Config {
    * deployed later still reads the older events.
    */
   streamMaxAgeDays: number;
+  /** The room of the PAYMENTS stream in the store that all services share. */
+  streamMaxMib: number;
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
    * and the endpoints stop sending requests; only then does it close the server, the loops and the pools.
@@ -330,6 +333,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     jobPollMs: integer("JOB_POLL_MS", 1000, 50, 60_000),
     streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", 30, 1, 365),
+    streamMaxMib: integer("STREAM_MAX_MIB", DEFAULT_STREAM_MAX_MIB, 1, 1024),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };

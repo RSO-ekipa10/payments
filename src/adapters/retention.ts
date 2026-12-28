@@ -10,6 +10,12 @@ export const DEFAULT_STREAM_MAX_AGE_DAYS = 30;
 /** The same in milliseconds, for the NATS adapter and the relay, which do not import each other. */
 export const PUBLISHED_RETENTION_MS = DEFAULT_STREAM_MAX_AGE_DAYS * DAY_MS;
 
+/**
+ * The default of STREAM_MAX_MIB, the room of the PAYMENTS stream in the broker's store. The services share that store, so
+ * their sizes together have to stay below it: the broker refuses a stream whose size no longer fits.
+ */
+export const DEFAULT_STREAM_MAX_MIB = 192;
+
 /** However short the streams are set, a provider webhook id is kept at least this long. */
 const MIN_ID_RETENTION_MS = 30 * DAY_MS;
 

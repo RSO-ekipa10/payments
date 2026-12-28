@@ -57,7 +57,7 @@ describe("tenantSchemaName", () => {
 describe("readMigrationFiles", () => {
   it("reads the service's own shared and tenant files", async () => {
     const [shared, tenant] = await Promise.all([readMigrationFiles(MIGRATIONS_DIRS.shared), readMigrationFiles(MIGRATIONS_DIRS.tenant)]);
-    expect(shared.map((file) => file.version)).toEqual(["001_init.sql", "002_outbox_traceparent.sql", "003_exchange_rates.sql"]);
+    expect(shared.map((file) => file.version)).toEqual(["001_init.sql", "002_outbox_traceparent.sql", "003_exchange_rates.sql", "004_outbox_purge_index.sql"]);
     expect(tenant.map((file) => file.version)).toEqual(["001_init.sql", "002_correlation_id.sql", "003_traceparent.sql"]);
     expect(tenant[0]?.sql).toContain("CREATE TABLE deposits");
   });

@@ -187,7 +187,7 @@ async function main(): Promise<void> {
   let publisher: EventPublisher;
   let nats: NatsEventPublisher | null = null;
   if (config.natsUrl !== null) {
-    nats = new NatsEventPublisher(config.natsUrl, logger, retentionMs);
+    nats = new NatsEventPublisher(config.natsUrl, logger, { maxAgeMs: retentionMs, maxMib: config.streamMaxMib });
     // Not awaited: the service starts without the broker, and the relay keeps trying.
     nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
     publisher = nats;
