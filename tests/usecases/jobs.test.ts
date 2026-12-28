@@ -54,6 +54,23 @@ describe("checkDeposits", () => {
     expect(saga.outbox()[0]?.payload).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", correlationid: tenantCaller().correlationId, causationid: "deposit-check" });
   });
 
+  it("credits nothing for a paid session of another amount, and settles once the provider answers for the deposit", async () => {
+    const saga = await setupSaga();
+    const deposit = await pendingDeposit(saga, 1500);
+    saga.provider.pay(deposit.providerSessionId!);
+    const read = saga.provider.getCheckoutSession.bind(saga.provider);
+    saga.provider.getCheckoutSession = async (id) => ({ ...(await read(id))!, amount: 15 });
+    saga.clock.advanceMs(MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits()[0]).toMatchObject({ status: "pending", checkAttempts: 1, lastError: expect.stringContaining("does not match") });
+    expect(types(saga)).toEqual([]);
+
+    saga.provider.getCheckoutSession = read;
+    saga.clock.advanceMs(MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits()[0]).toMatchObject({ status: "succeeded" });
+  });
+
   it("names the job as the correlation of a deposit stored without the request's", async () => {
     const saga = await setupSaga();
     const deposit = await pendingDeposit(saga);
@@ -482,6 +499,30 @@ describe("sendPayouts", () => {
     await sendPayouts(saga.deps, BATCH);
     expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", providerPayoutId: saga.provider.payouts()[0]?.id });
     expect(keysSent).toEqual(Array.from({ length: 9 }, () => id));
+  });
+
+  it("ends nothing by an answer about another payout, whether it was made or read back, and goes on asking", async () => {
+    const saga = await setupSaga();
+    await debitedWithdrawal(saga);
+    const { createPayout, getPayout } = { createPayout: saga.provider.createPayout.bind(saga.provider), getPayout: saga.provider.getPayout.bind(saga.provider) };
+    saga.provider.createPayout = async (input) => ({ ...(await createPayout(input)), destination: "somebody-else" });
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", providerPayoutId: null, payoutAttempts: 1, lastError: expect.stringContaining("does not match") });
+
+    saga.provider.createPayout = createPayout;
+    saga.clock.advanceMs(5000);
+    await sendPayouts(saga.deps, BATCH);
+    saga.provider.settlePayouts();
+    saga.provider.getPayout = async (id) => ({ ...(await getPayout(id))!, amount: 1 });
+    saga.clock.advanceMs(PAYOUT_POLL_MS);
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", lastError: expect.stringContaining("does not match") });
+    expect(types(saga)).toEqual([]);
+
+    saga.provider.getPayout = getPayout;
+    saga.clock.advanceMs(MINUTE);
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "paid_out" });
   });
 
   it("treats a payout the provider forgot as lost: failed, payout_lost", async () => {

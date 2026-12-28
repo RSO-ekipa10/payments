@@ -3,7 +3,7 @@ import { attachCheckoutSession, deferDepositCheck, failDeposit, newDeposit, succ
 import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
 import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
-import { IdempotencyKeyReused, NotFound, TooManyOpenDeposits, Unavailable, guardDomain } from "./errors.js";
+import { IdempotencyKeyReused, NotFound, PaymentProviderUnavailable, TooManyOpenDeposits, Unavailable, guardDomain } from "./errors.js";
 import type { TooManyInADay } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, DepositOutcome, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, checkIdempotencyKey, dayUsedUp, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
@@ -104,10 +104,20 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
   return { deposit: await attachSession(deps, deposit, session), created };
 }
 
+/** Whether the provider speaks of this deposit: paid is what the session says, credited what the deposit says. */
+export const isSessionOf = (deposit: Deposit, session: ProviderCheckoutSession): boolean =>
+  (deposit.providerSessionId === null || deposit.providerSessionId === session.id) && deposit.amount === session.amount;
+
+/** An answer about another object is as useless as none, and ends nothing. */
+export function sessionOf(deposit: Deposit, session: ProviderCheckoutSession): ProviderCheckoutSession {
+  if (isSessionOf(deposit, session)) return session;
+  throw new PaymentProviderUnavailable("The payment provider's checkout session does not match the deposit");
+}
+
 /** The deposit's checkout session at the provider, made or (for a repeat) found by the deposit id. No transaction is open. */
-export function requestCheckoutSession(deps: PaymentsDeps, deposit: Deposit): Promise<ProviderCheckoutSession> {
+export async function requestCheckoutSession(deps: PaymentsDeps, deposit: Deposit): Promise<ProviderCheckoutSession> {
   const { successUrl, cancelUrl } = deps.checkout;
-  return deps.provider.createCheckoutSession({ depositId: deposit.id, tenantId: deposit.tenantId, amount: deposit.amount, successUrl, cancelUrl });
+  return sessionOf(deposit, await deps.provider.createCheckoutSession({ depositId: deposit.id, tenantId: deposit.tenantId, amount: deposit.amount, successUrl, cancelUrl }));
 }
 
 /**

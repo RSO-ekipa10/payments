@@ -85,7 +85,7 @@ describe("PaymentProviderClient", () => {
   });
 
   it("reads a session back with its id encoded and no Idempotency-Key, and answers null for one the provider does not know", async () => {
-    provider.answer((request) => (request.path === `/v1/checkout-sessions/${SESSION}` ? { status: 200, json: sessionJson({ status: "declined" }) } : { status: 404, json: { code: "not_found" } }));
+    provider.answer((request) => (request.path === `/v1/checkout-sessions/${SESSION}` ? { status: 200, json: sessionJson({ status: "declined" }) } : { status: 404, json: { code: "session_not_found" } }));
 
     expect((await client().getCheckoutSession(SESSION))?.status).toBe("declined");
     expect(provider.received[0]?.headers["idempotency-key"]).toBeUndefined();
@@ -125,8 +125,22 @@ describe("PaymentProviderClient", () => {
     expect(await client().getPayout(PAYOUT)).toMatchObject({ status: "paid", failureReason: null });
     provider.answer({ status: 200, json: payoutJson({ status: "failed", failureReason: "declined" }) });
     expect(await client().getPayout(PAYOUT)).toMatchObject({ status: "failed", failureReason: "declined" });
-    provider.answer({ status: 404, json: { code: "not_found" } });
+    provider.answer({ status: 404, json: { code: "payout_not_found" } });
     expect(await client().getPayout(PAYOUT)).toBeNull();
+  });
+
+  // null refunds a withdrawal or fails a deposit, so only the provider's own word may lead to it.
+  it.each([
+    ["no route of that name, as with a wrong base URL", { status: 404, json: { code: "not_found" } }],
+    ["the page of a proxy", { status: 404 }],
+    ["another object's code", { status: 404, json: { code: "event_not_found" } }],
+  ])("takes any other 404 to a read as a refusal: %s", async (_case, answer) => {
+    provider.answer(answer);
+    for (const read of [client().getPayout(PAYOUT), client().getCheckoutSession(SESSION)]) {
+      const error = await failureOf(read);
+      expect(error).toBeInstanceOf(PaymentProviderRejected);
+      expect(error).toMatchObject({ status: 404 });
+    }
   });
 
   it("names a reused Idempotency-Key apart from other refusals, and sends either only once", async () => {

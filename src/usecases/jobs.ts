@@ -2,12 +2,12 @@ import { deferDepositCheck, isDepositExpired, recordDepositCheck } from "../doma
 import type { Deposit } from "../domain/deposit.js";
 import { attachPayout, deferDebit, deferPayout, markPayoutRequested, recordPayoutAttempt } from "../domain/withdrawal.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
-import { attachSession, depositVerdictOf, reconcileDelayMs, requestCheckoutSession, settleDeposit } from "./deposits.js";
+import { attachSession, depositVerdictOf, reconcileDelayMs, requestCheckoutSession, sessionOf, settleDeposit } from "./deposits.js";
 import type { DepositVerdict } from "./deposits.js";
 import { PaymentProviderRejected, PaymentProviderUnavailable, guardDomain } from "./errors.js";
 import type { Caller, PaymentsDeps, ProviderPayout, TenantRepositories } from "./ports.js";
 import { addMs, backoffMs, inCorrelationOf } from "./support.js";
-import { payoutVerdictOf, settleWithdrawal, storeDebitOutcome } from "./withdrawals.js";
+import { payoutOf, payoutVerdictOf, settleWithdrawal, storeDebitOutcome } from "./withdrawals.js";
 import type { PayoutVerdict } from "./withdrawals.js";
 
 // The saga's background jobs, plain functions over the ports; src/adapters/jobs/job-runner.ts runs them in a loop.
@@ -140,7 +140,7 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
       return;
     }
     const session = await deps.provider.getCheckoutSession(deposit.providerSessionId);
-    const verdict = session === null ? ({ to: "failed", reason: "expired" } as const) : depositVerdictOf(session.status);
+    const verdict = session === null ? ({ to: "failed", reason: "expired" } as const) : depositVerdictOf(sessionOf(deposit, session).status);
     if (verdict !== null) {
       await settle(verdict);
       return;
@@ -262,7 +262,7 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
   if (withdrawal.providerPayoutId === null) {
     let payout: ProviderPayout;
     try {
-      payout = await deps.provider.createPayout({ withdrawalId: withdrawal.id, tenantId: withdrawal.tenantId, userId: withdrawal.userId, amount: withdrawal.amount });
+      payout = payoutOf(withdrawal, await deps.provider.createPayout({ withdrawalId: withdrawal.id, tenantId: withdrawal.tenantId, userId: withdrawal.userId, amount: withdrawal.amount }));
     } catch (error) {
       // No create of this payout can have passed, so the withdrawal can fail.
       if (refusesPayout(error)) {
@@ -282,10 +282,11 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
 
   let payout: ProviderPayout | null;
   try {
-    payout = await deps.provider.getPayout(withdrawal.providerPayoutId);
+    const known = await deps.provider.getPayout(withdrawal.providerPayoutId);
+    payout = known && payoutOf(withdrawal, known);
   } catch (error) {
     if (!isProviderFailure(error)) throw error;
-    deps.logger.warn({ err: error, withdrawalId: withdrawal.id }, "The payment provider did not answer a payout check");
+    deps.logger.warn({ err: error, withdrawalId: withdrawal.id }, "The payment provider gave no answer to a payout check that counts");
     await later(error);
     return;
   }

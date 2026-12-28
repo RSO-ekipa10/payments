@@ -3,8 +3,8 @@ import { isUuid } from "../domain/ids.js";
 import { withdrawalFailedEvent, withdrawalSucceededEvent } from "../domain/events.js";
 import { failWithdrawal, markDebited, markPaidOut, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../domain/withdrawal.js";
 import type { Withdrawal, WithdrawalFailureReason } from "../domain/withdrawal.js";
-import { IdempotencyKeyReused, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
-import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, TenantRepositories, UseCaseDeps } from "./ports.js";
+import { IdempotencyKeyReused, InsufficientCredits, NotFound, PaymentProviderUnavailable, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
+import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, ProviderPayout, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, backoffMs, checkIdempotencyKey, dayUsedUp, eventContext, inCorrelationOf, outboxMessage, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
@@ -136,6 +136,16 @@ export async function getWithdrawal(deps: UseCaseDeps, caller: TenantCaller, id:
   const withdrawal = isUuid(id) ? await deps.store.tenantTransaction(caller.tenantId, (repos) => repos.withdrawals.get(id.toLowerCase())) : null;
   if (withdrawal === null || withdrawal.userId !== caller.userId) throw new NotFound("withdrawal_not_found", "No such withdrawal");
   return withdrawal;
+}
+
+/** Whether the provider speaks of this withdrawal's payout: the same id once known, amount and receiver. */
+export const isPayoutOf = (withdrawal: Withdrawal, payout: ProviderPayout): boolean =>
+  (withdrawal.providerPayoutId === null || withdrawal.providerPayoutId === payout.id) && withdrawal.amount === payout.amount && withdrawal.userId === payout.destination;
+
+/** As `sessionOf`: an answer about another payout ends nothing. */
+export function payoutOf(withdrawal: Withdrawal, payout: ProviderPayout): ProviderPayout {
+  if (isPayoutOf(withdrawal, payout)) return payout;
+  throw new PaymentProviderUnavailable("The payment provider's payout does not match the withdrawal");
 }
 
 export type PayoutVerdict = { to: "paid_out" } | { to: "failed"; reason: WithdrawalFailureReason };

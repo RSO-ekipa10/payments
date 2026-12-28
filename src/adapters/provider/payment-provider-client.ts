@@ -73,6 +73,8 @@ interface Call {
   tenantId?: string;
   idempotencyKey?: string;
   body?: unknown;
+  /** The code of the 404 that says that there is no such object. */
+  unknownCode?: string;
 }
 
 /**
@@ -98,7 +100,7 @@ export class PaymentProviderClient implements PaymentProvider {
   }
 
   async getCheckoutSession(id: string): Promise<ProviderCheckoutSession | null> {
-    const body = await this.send({ method: "GET", path: `/v1/checkout-sessions/${encodeURIComponent(id)}`, what: "reading a checkout session" });
+    const body = await this.send({ method: "GET", path: `/v1/checkout-sessions/${encodeURIComponent(id)}`, what: "reading a checkout session", unknownCode: "session_not_found" });
     return body === undefined ? null : toSession(body);
   }
 
@@ -109,11 +111,14 @@ export class PaymentProviderClient implements PaymentProvider {
   }
 
   async getPayout(id: string): Promise<ProviderPayout | null> {
-    const body = await this.send({ method: "GET", path: `/v1/payouts/${encodeURIComponent(id)}`, what: "reading a payout" });
+    const body = await this.send({ method: "GET", path: `/v1/payouts/${encodeURIComponent(id)}`, what: "reading a payout", unknownCode: "payout_not_found" });
     return body === undefined ? null : toPayout(body);
   }
 
-  /** The parsed body; undefined for a 404 to a GET, which is the provider saying it does not know the object. */
+  /**
+   * The parsed body; undefined when the provider says by the code of its 404 that it does not know the object, which ends
+   * a deposit or refunds a withdrawal. Any other 404 (a proxy on the way, a wrong base URL) says nothing about it.
+   */
   private async send(call: Call): Promise<unknown> {
     const headers: Record<string, string> = { authorization: `Bearer ${this.settings.apiKey}`, accept: "application/json" };
     if (call.body !== undefined) headers["content-type"] = "application/json";
@@ -122,11 +127,11 @@ export class PaymentProviderClient implements PaymentProvider {
     try {
       return await this.policy.execute(async ({ signal }) => {
         const response = await this.http(`${this.base}${call.path}`, { method: call.method, headers, body, signal });
-        if (response.status === 404 && call.method === "GET") {
-          await response.body?.cancel();
-          return undefined;
+        if (!response.ok) {
+          const refusal = await unexpectedStatus(response);
+          if (response.status === 404 && call.unknownCode !== undefined && refusal.code === call.unknownCode) return undefined;
+          throw refusal;
         }
-        if (!response.ok) throw await unexpectedStatus(response);
         return parseJson(await response.text());
       }, call.tenantId);
     } catch (error) {
