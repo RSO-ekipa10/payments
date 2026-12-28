@@ -4,7 +4,7 @@ import { attachPayout, deferDebit, deferPayout, markPayoutRequested, recordPayou
 import type { Withdrawal } from "../domain/withdrawal.js";
 import { attachSession, depositVerdictOf, reconcileDelayMs, requestCheckoutSession, settleDeposit } from "./deposits.js";
 import type { DepositVerdict } from "./deposits.js";
-import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable, guardDomain } from "./errors.js";
+import { PaymentProviderRejected, PaymentProviderUnavailable, guardDomain } from "./errors.js";
 import type { Caller, PaymentsDeps, ProviderPayout, TenantRepositories } from "./ports.js";
 import { addMs, backoffMs, inCorrelationOf } from "./support.js";
 import { payoutVerdictOf, settleWithdrawal, storeDebitOutcome } from "./withdrawals.js";
@@ -40,6 +40,8 @@ export interface JobCounts {
 
 const jobCaller = (job: string, id: string): Caller => ({ userId: "system", correlationId: `${job}:${id}`, causationId: job });
 const isProviderFailure = (error: unknown): error is Error => error instanceof PaymentProviderUnavailable || error instanceof PaymentProviderRejected;
+/** The provider finds fault with the payout itself. Any other refusal, a wrong API key say, tells nothing about an earlier create whose answer got lost. */
+const refusesPayout = (error: unknown): boolean => error instanceof PaymentProviderRejected && (error.status === 400 || error.status === 422);
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -233,14 +235,15 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
     try {
       payout = await deps.provider.createPayout({ withdrawalId: withdrawal.id, tenantId: withdrawal.tenantId, userId: withdrawal.userId, amount: withdrawal.amount });
     } catch (error) {
-      // A refusal means no payout exists, so the withdrawal can fail. A reused key means one may exist: keep trying.
-      if (error instanceof PaymentProviderRejected && !(error instanceof PaymentProviderKeyReused)) {
-        deps.logger.error({ err: error, withdrawalId: withdrawal.id, status: error.status }, "The payment provider refused the payout");
+      // No create of this payout can have passed, so the withdrawal can fail.
+      if (refusesPayout(error)) {
+        deps.logger.error({ err: error, withdrawalId: withdrawal.id }, "The payment provider refused the payout");
         await onDebitedWithdrawal(deps, withdrawal, (repos, current, now) => settle(repos, current, { to: "failed", reason: "declined" }, now).then(() => undefined));
         return;
       }
       if (!isProviderFailure(error)) throw error;
-      deps.logger.warn({ err: error, withdrawalId: withdrawal.id }, "The payment provider did not take the payout yet");
+      const level = error instanceof PaymentProviderRejected ? "error" : "warn";
+      deps.logger[level]({ err: error, withdrawalId: withdrawal.id }, "The payment provider did not take the payout yet");
       await later(error);
       return;
     }

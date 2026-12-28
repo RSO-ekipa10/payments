@@ -374,6 +374,27 @@ describe("sendPayouts", () => {
     expect(saga.withdrawals()[0]).toMatchObject({ status: "failed", reason: "payout_lost" });
   });
 
+  it.each([401, 403, 404, 409, 415])("does not refund a payout that was paid but whose answer got lost, when the repeat is refused with %s", async (status) => {
+    const saga = await setupSaga();
+    await debitedWithdrawal(saga);
+    saga.provider.loseNextAnswers("createPayout");
+    await sendPayouts(saga.deps, BATCH);
+    saga.provider.settlePayouts();
+
+    saga.provider.failNext(new PaymentProviderRejected(status, null, "refused"));
+    saga.clock.advanceMs(10 * MINUTE);
+    await sendPayouts(saga.deps, BATCH);
+
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited" });
+    expect(types(saga)).toEqual([]);
+    expect(errorLines(saga)).toHaveLength(1);
+
+    saga.clock.advanceMs(10 * MINUTE);
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "paid_out" });
+    expect(types(saga)).toEqual(["WithdrawalSucceeded"]);
+  });
+
   it("fails the withdrawal when the provider refuses the payout, but keeps trying on a reused key, which may mean a payout exists", async () => {
     const saga = await setupSaga();
     await debitedWithdrawal(saga);
