@@ -11,8 +11,8 @@ export interface PollingLoopOptions {
   pollMs: number;
   /** The longest pause after failures in a row. */
   maxBackoffMs: number;
-  /** One pass; a throw counts as "failed" and is logged as an error. */
-  pass: () => Promise<PassResult>;
+  /** One pass; a throw counts as "failed" and is logged as an error. A long one asks `stopped` before each step. */
+  pass: (stopped: () => boolean) => Promise<PassResult>;
   /** Runs after each pass, e.g. a purge; a throw is only logged as a warning. */
   afterPass?: () => Promise<unknown>;
 }
@@ -46,7 +46,7 @@ export class PollingLoop {
   private async run(): Promise<void> {
     const { name, logger, pass, afterPass } = this.options;
     while (!this.stopped) {
-      const result = await pass().catch((error: unknown): PassResult => {
+      const result = await pass(() => this.stopped).catch((error: unknown): PassResult => {
         logger.error({ err: error, loop: name }, `A pass of the ${name} failed`);
         return "failed";
       });

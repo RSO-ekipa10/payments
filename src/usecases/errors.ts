@@ -91,6 +91,18 @@ export class InsufficientCredits extends Conflict {
   }
 }
 
+/** Too many deposits that nobody has paid yet, of the user or of the whole organization. Paying, cancelling or 30 minutes end one. */
+export class TooManyOpenDeposits extends Conflict {
+  constructor(whose: "user" | "organization") {
+    super(
+      "too_many_open_deposits",
+      whose === "user"
+        ? "The user has too many deposits that are not paid yet: pay or cancel one, or wait until they expire"
+        : "The organization has too many deposits that are not paid yet; try again once some are paid or expire",
+    );
+  }
+}
+
 /** How long a caller waits after trading could not even be asked. */
 export const TRADING_RETRY_AFTER_SECONDS = 10;
 

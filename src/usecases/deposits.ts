@@ -3,7 +3,7 @@ import { attachCheckoutSession, deferDepositCheck, failDeposit, newDeposit, succ
 import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
 import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
-import { IdempotencyKeyReused, NotFound, Unavailable, guardDomain } from "./errors.js";
+import { IdempotencyKeyReused, NotFound, TooManyOpenDeposits, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, DepositOutcome, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
@@ -53,6 +53,9 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
     const earlier = await earlierDeposit(repos, caller, key, hash);
     if (earlier !== null) return { deposit: earlier, created: false };
     if (!open) refusePaused(deps, "deposits");
+    const pending = await repos.deposits.countOpen(caller.userId);
+    if (pending.user >= deps.openDeposits.perUser) throw new TooManyOpenDeposits("user");
+    if (pending.tenant >= deps.openDeposits.perTenant) throw new TooManyOpenDeposits("organization");
     const now = deps.clock.now();
     const made = newDeposit({
       id: deps.ids.newId(),

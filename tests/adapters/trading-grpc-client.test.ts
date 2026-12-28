@@ -183,7 +183,8 @@ describe("TradingGrpcClient", () => {
     server.silent = true;
     const narrow = trading({ maxConcurrent: 1, timeoutMs: 500, attempts: 1, breakerAfter: 1, breakerOpenMs: 60_000 });
     const slow = narrow.debit(debit);
-    expect(await narrow.debit(another)).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
+    expect(await narrow.debit(another)).toEqual({ kind: "not_sent", reason: "too many calls of this organization at the same time" });
+    expect(await narrow.debit({ ...another, tenantId: "another" })).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
     expect((await slow).kind).toBe("unknown");
     expect(await narrow.debit(another)).toEqual({ kind: "not_sent", reason: "circuit open" });
     expect(server.received).toHaveLength(1);

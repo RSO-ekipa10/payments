@@ -60,6 +60,9 @@ env:
   MAX_REQUESTS_IN_FLIGHT: "100"
   MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "50"
   MAX_EVENT_LOOP_DELAY_MS: "500"
+  # Deposits nobody has paid yet. Each keeps one of the provider's 10000 sessions for up to 30 minutes.
+  MAX_OPEN_DEPOSITS_PER_USER: "5"
+  MAX_OPEN_DEPOSITS_PER_TENANT: "200"
   PROVIDER_BASE_URL: http://payment-provider:8080
   # Trading's debit over gRPC, or over REST on trading's internal port with TRADING_DEBIT_TRANSPORT: rest. The gRPC name is
   # a headless Service: it stands for every ready Pod of trading, and the client uses them in turn. Through the Service
@@ -81,7 +84,9 @@ env:
   # For the provider and trading each: calls at the same time, attempts and the pauses between them, the time after which
   # no attempt starts any more, and how long an open circuit refuses calls (Keycloak's too). Keep the budget plus the
   # timeouts under the 30 s after which the gateway gives up and the debit job takes over a withdrawal.
-  OUTGOING_CONCURRENCY: "10"
+  # OUTGOING_CONCURRENCY_PER_TENANT is how many of the calls at the same time one organization may have.
+  OUTGOING_CONCURRENCY: "20"
+  OUTGOING_CONCURRENCY_PER_TENANT: "10"
   OUTGOING_ATTEMPTS: "3"
   OUTGOING_RETRY_INITIAL_MS: "250"
   OUTGOING_RETRY_MAX_MS: "2000"
@@ -96,6 +101,8 @@ env:
   # How long the PAYMENTS stream keeps a message and the outbox a published row. Keep it the same in every service: a
   # service deployed later reads the older events from the streams.
   STREAM_MAX_AGE_DAYS: "30"
+  # Its room in the store of the broker (1 GiB), which reserves it: the streams of all services have to fit in together.
+  STREAM_MAX_MIB: "192"
   # The mounted runtime file is also read this often: a ConfigMap update swaps a link, which a watch can miss.
   RUNTIME_CONFIG_POLL_MS: "10000"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the
@@ -143,6 +150,9 @@ probes:
   readiness:
     path: /health/ready
     periodSeconds: 10
+    # Its look at the database may wait 3 s for a connection. At the usual second, a slow database takes the Pod out of
+    # the Service, and requests that would have been answered late get none.
+    timeoutSeconds: 4
     failureThreshold: 3
   liveness:
     path: /health/live
@@ -163,6 +173,20 @@ networkPolicy:
   # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
   metrics:
     namespace: monitoring
+  # Where the service may go: Pods of its own namespace by name and the port of the container, not of the Service.
+  egress:
+    apps:
+      - { name: postgres, ports: [5432] }
+      - { name: nats, ports: [4222] }
+      - { name: identity, ports: [8080] }
+      - { name: payment-provider, ports: [8080] }
+      # REST and gRPC
+      - { name: trading, ports: [8081, 8082] }
+    traces:
+      namespace: monitoring
+      port: 4318
+    # For the exchange rates.
+    internet: true
 
 # Smoke test of every deploy, through the Service: the service is ready, and its API refuses a request without a token.
 smokeTest:

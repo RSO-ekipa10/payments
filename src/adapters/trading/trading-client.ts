@@ -26,7 +26,7 @@ export class TradingClient implements Trading {
   }
 
   debit(request: DebitRequest): Promise<DebitOutcome> {
-    return this.policy.run(async (token, signal) => outcomeOf(await this.post(request, token, signal)));
+    return this.policy.run(request.tenantId, async (token, signal) => outcomeOf(await this.post(request, token, signal)));
   }
 
   private post({ withdrawalId, tenantId, userId, amount, correlationId }: DebitRequest, token: string, signal: AbortSignal): Promise<Response> {

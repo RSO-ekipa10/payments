@@ -172,6 +172,7 @@ async function main(): Promise<void> {
     counters,
     traces: keptTraces,
     checkout: config.checkout,
+    openDeposits: config.openDeposits,
   };
   const useCases = createUseCases(deps);
 
@@ -186,7 +187,7 @@ async function main(): Promise<void> {
   let publisher: EventPublisher;
   let nats: NatsEventPublisher | null = null;
   if (config.natsUrl !== null) {
-    nats = new NatsEventPublisher(config.natsUrl, logger, retentionMs);
+    nats = new NatsEventPublisher(config.natsUrl, logger, { maxAgeMs: retentionMs, maxMib: config.streamMaxMib });
     // Not awaited: the service starts without the broker, and the relay keeps trying.
     nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
     publisher = nats;
@@ -276,12 +277,12 @@ async function main(): Promise<void> {
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
-        await jobs.stop();
+        // The consumers too, so that what they hold goes back to the broker even when a job takes long.
+        await Promise.all([jobs.stop(), consumer?.stop()]);
         // Only now: the job may have been in the middle of a debit.
         closeTrading();
         runtimeConfig.stop();
         await flags.stop();
-        await consumer?.stop();
       },
       closeEvents: async () => {
         await nats?.close();

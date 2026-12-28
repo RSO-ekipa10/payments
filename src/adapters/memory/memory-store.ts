@@ -148,6 +148,10 @@ function depositRepository(tenant: () => TenantRows, tenantId: string): DepositR
       return insert(deposit);
     },
     claimDue: (now, limit) => due("pending", (row) => row.nextCheckAt, now, limit),
+    countOpen(userId) {
+      const open = tenant().deposits.filter((row) => row.status === "pending");
+      return Promise.resolve({ user: open.filter((row) => row.userId === userId).length, tenant: open.length });
+    },
   };
 }
 

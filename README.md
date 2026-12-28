@@ -35,6 +35,9 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
   reached or has too many of our calls: the deposit then waits, and the same key finishes it. The payment page sends the
   buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
+- It answers `409` `too_many_open_deposits`, and stores nothing, while the user has 5 deposits that are not paid yet, or
+  the organization 200. Each keeps a session open at the provider, which has room for a certain number of them; without
+  the limit one user could take them all, and nobody could pay in any more.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
   answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
@@ -129,8 +132,9 @@ service, but its rates are for information only and may not be passed on as a se
 The calls to the provider, to trading and for the exchange rates run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel),
 from the outside in:
 
-1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (10), without a queue. A slow side takes these
-   ten at most, never every request.
+1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (20), without a queue. A slow side takes these
+   at most, never every request, and one organization half of them (`OUTGOING_CONCURRENCY_PER_TENANT`), so that it cannot
+   shut the others out.
 2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
    pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
    answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` (6 s) after the call began, so a silent
@@ -214,7 +218,9 @@ say.
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
 only after its change and its id in the inbox have committed together, so a redelivery changes nothing. The stream and
-the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). While NATS is away a publish fails after 3 s without a
+the outbox keep events `STREAM_MAX_AGE_DAYS` (30 days). The stream has a size of its own (`STREAM_MAX_MIB`): a flood of
+events stops this service's publishing at most, not everybody's, and what no longer fits waits in the outbox. A stream that
+is gone, because the broker came back without its disk, is made again at the next event. While NATS is away a publish fails after 3 s without a
 connection or 5 s without an acknowledgement: the events wait in the outbox, and the relay tries again after a growing
 pause of up to 30 s, as the consumers do. A consumer that stops finishes the event in hand and gives the ones it had
 fetched back to NATS, so the next instance gets them at once.
@@ -268,6 +274,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have none, except that a file waits no longer than 2 s for a table; a new tenant's schema waits for them for up to 50 s |
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
 | `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | no | How many of those may belong to one organization; one more is answered `429` (half of them; 1 to `MAX_REQUESTS_IN_FLIGHT`) |
+| `MAX_OPEN_DEPOSITS_PER_USER`, `MAX_OPEN_DEPOSITS_PER_TENANT` | no | How many deposits of one user and of one organization may wait for their payment at the same time (5 and 200; 1 to 1000 and 1 to 10000) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
@@ -281,7 +288,8 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `EXCHANGE_RATE_API_KEY` | yes | The key of the service with the exchange rates. Optional: without it the service is never asked, and the wallet shows euros alone |
 | `EXCHANGE_RATE_API_URL` | no | Its address (`https://v6.exchangerate-api.com`); only `https`, except with `APP_ENV=local` |
 | `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS`, `EXCHANGE_RATE_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
-| `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (10; 1 to 1000) |
+| `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (20; 1 to 1000) |
+| `OUTGOING_CONCURRENCY_PER_TENANT` | no | How many of those one organization may have (half of them; 1 to `OUTGOING_CONCURRENCY`) |
 | `OUTGOING_ATTEMPTS` | no | Attempts per call, the first one included (3; 1 to 10) |
 | `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | no | The first and the longest pause between attempts (250 and 2000; 1 to 10000 and 1 to 60000) |
 | `OUTGOING_BUDGET_MS` | no | How long after its start a call may begin another attempt (6000; 0 to 60000) |
@@ -293,6 +301,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `FORCE_PAYOUT_FAILURE` | no | Runtime key: `true` makes payments decline new payouts itself (the refund path). In the cluster it is `runtime.FORCE_PAYOUT_FAILURE` of the chart, never an environment variable |
 | `OUTBOX_POLL_MS` | no | How long the relay waits before it looks at an empty outbox again (300; 50 to 60000) |
 | `JOB_POLL_MS` | no | How long the background jobs (deposit checks, debit retries, payouts) wait when nothing more is due (1000; 50 to 60000) |
+| `STREAM_MAX_MIB` | no | The room of the PAYMENTS stream in the broker's store, in MiB (192; 1 to 1024). The broker reserves it, so the streams of all services have to fit into the store together |
 | `STREAM_MAX_AGE_DAYS` | no | How long the PAYMENTS stream keeps a message and the outbox a published row (30; 1 to 365), the same in every service |
 | `LOCAL_TENANT_IDS` | no | `APP_ENV=local` only: tenant ids (comma-separated UUIDs) that get their schema at start, since no broker delivers their TenantCreated |
 | `SHUTDOWN_DELAY_MS` | no | Drain delay after SIGTERM (5000, with `APP_ENV=local` 0; 0 to 15000) |
@@ -393,7 +402,9 @@ all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters
   and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
   `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
-  reaches the port. `podAnnotations` adds further annotations to the Pods and refuses the `prometheus.io/` ones.
+  reaches the port. The same policy lets the service itself open connections only to what `networkPolicy.egress` lists:
+  the database, the broker, the identity provider, the payment provider, trading, the store of the traces and, for the
+  exchange rates, public addresses over HTTPS. A new neighbour needs a line there. `podAnnotations` adds further annotations to the Pods and refuses the `prometheus.io/` ones.
 
 ### What becomes of the money
 
@@ -471,8 +482,8 @@ service of the platform.
   the service's own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
-  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
-  the store may need one that lets this namespace in.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. `networkPolicy.egress.traces` names the namespace and the port of the
+  store, which may need a rule of its own that lets this namespace in.
 
 ## Run and test
 
@@ -524,6 +535,7 @@ once and pushes it to Docker Hub. The steps live in the organization's shared wo
 the smoke test and has a failed version taken back.
 
 An update begins with a canary (`templates/canary.yaml`, ADR-075; `deployments` turns it on): one Pod of the new version gets a
-share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx.
+share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx,
+except the `503` of a feature flag that is off.
 Only then does the Deployment get the version; when the canary fails, it stays as it was. A Pod whose smoke test fails from
 the start gets no request at all, since the Service sends them only to Pods whose containers are all ready.

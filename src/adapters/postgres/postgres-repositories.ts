@@ -190,6 +190,15 @@ export function depositRepository(db: Queryable, tenantId: string): DepositRepos
     ...rows,
     // SKIP LOCKED: a deposit another instance is looking at is left to it.
     claimDue: (now, limit) => many(`${select} WHERE status = 'pending' AND next_check_at <= $1 ORDER BY next_check_at, id LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, limit]),
+    async countOpen(userId) {
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`open deposits of ${tenantId}`]);
+      // Served by deposits_check_due_idx, which holds the pending rows alone.
+      const { rows: counts } = await db.query<{ user: number; tenant: number }>(
+        `SELECT count(*) FILTER (WHERE user_id = $1)::int AS "user", count(*)::int AS tenant FROM ${DEPOSITS.name} WHERE status = 'pending'`,
+        [userId],
+      );
+      return counts[0] ?? { user: 0, tenant: 0 };
+    },
   };
 }
 

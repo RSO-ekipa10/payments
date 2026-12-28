@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { failDeposit } from "../../src/domain/deposit.js";
 import { attachSession, createDeposit, getDeposit, reconcileDelayMs } from "../../src/usecases/deposits.js";
 import { IdempotencyKeyReused, NotFound, PaymentProviderRejected, PaymentProviderUnavailable, TenantNotReady, ValidationFailed } from "../../src/usecases/errors.js";
+import { checkDeposits } from "../../src/usecases/jobs.js";
 import { CHECKOUT, TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
 
@@ -147,6 +148,41 @@ describe("createDeposit", () => {
     const saga = await setupSaga();
     saga.provider.failNext(new RangeError("a bug"));
     await expect(createDeposit(saga.deps, tenantCaller(), { idempotencyKey: "k", amount: 500 })).rejects.toBeInstanceOf(RangeError);
+  });
+
+  it("lets a user have five unpaid deposits: a sixth stores nothing and asks nobody, until one of them has ended", async () => {
+    const { deps, provider, clock, ...saga } = await setupSaga();
+    const deposit = (key: string, userId = "user-1", tenantId = TENANT_A) => createDeposit(deps, tenantCaller(userId, tenantId), { idempotencyKey: key, amount: 100 });
+    for (let n = 1; n <= 5; n += 1) await deposit(`k${n}`);
+
+    await expect(deposit("k6")).rejects.toMatchObject({ kind: "conflict", code: "too_many_open_deposits", message: expect.stringContaining("The user has") });
+    expect(saga.deposits()).toHaveLength(5);
+    // A repeat makes no new one, and nobody else is touched.
+    await expect(deposit("k5")).resolves.toMatchObject({ created: false });
+    await expect(deposit("k1", "user-2")).resolves.toMatchObject({ created: true });
+    await expect(deposit("k1", "user-1", TENANT_B)).resolves.toMatchObject({ created: true });
+
+    provider.pay(saga.deposits()[0]!.providerSessionId!);
+    clock.advanceMs(60_000);
+    await checkDeposits(deps, 1);
+    await expect(deposit("k6")).resolves.toMatchObject({ created: true });
+  });
+
+  it("lets five at most pass when many come at the same moment", async () => {
+    const { deps, deposits } = await setupSaga();
+    const results = await Promise.allSettled(Array.from({ length: 12 }, (_, n) => createDeposit(deps, tenantCaller(), { idempotencyKey: `k${n}`, amount: 100 })));
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(5);
+    expect(deposits()).toHaveLength(5);
+  });
+
+  it("limits the unpaid deposits of a whole organization too, whoever they belong to", async () => {
+    const saga = await setupSaga();
+    const deps = { ...saga.deps, openDeposits: { perUser: 5, perTenant: 3 } };
+    const deposit = (n: number, tenantId = TENANT_A) => createDeposit(deps, tenantCaller(`user-${n}`, tenantId), { idempotencyKey: "k", amount: 100 });
+    for (let n = 1; n <= 3; n += 1) await deposit(n);
+
+    await expect(deposit(4)).rejects.toMatchObject({ code: "too_many_open_deposits", message: expect.stringContaining("The organization has") });
+    await expect(deposit(4, TENANT_B)).resolves.toMatchObject({ created: true });
   });
 
   it("answers tenant_not_ready for a tenant whose schema is not there yet", async () => {

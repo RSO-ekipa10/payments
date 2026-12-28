@@ -30,7 +30,7 @@ describe("NatsEventPublisher", () => {
 
   it("fails a publish after that wait, while the attempt to connect goes on and later ones join it", async () => {
     const broker = await silentBroker();
-    const publisher = new NatsEventPublisher(broker.url, new RecordingLogger(), undefined, 50);
+    const publisher = new NatsEventPublisher(broker.url, new RecordingLogger(), { connectionWaitMs: 50 });
     const publish = () => publisher.publish("chance.payments.DepositSucceeded.t1", {} as CloudEvent<unknown>, "event-1");
     let connecting = true;
     const attempt = publisher

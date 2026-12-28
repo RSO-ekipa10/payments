@@ -61,9 +61,11 @@ command:
       set -e
       {{- include "payments.smokeTest" . | nindent 6 }}
     )
-    # All answers so far and those with 5xx: a real request may fail where the smoke test does not look.
+    # All answers so far and those with 5xx: a real request may fail where the smoke test does not look. The 503 of a
+    # feature flag that is off is meant, or a version that repairs what was switched off could never get in.
     counts() { wget -q -T 5 -O - "http://127.0.0.1:{{ .Values.metrics.port }}/metrics" | awk '
       /^http_requests_total[{]/ { all += $NF; if (/status_code="5/) bad += $NF }
+      /^flag_refusals_total[{]/ { bad -= $NF }
       END { print all + 0, bad + 0 }'; }
     while true; do
       # In the background: "set -e" does not count inside a condition.

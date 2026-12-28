@@ -69,6 +69,8 @@ interface Call {
   path: string;
   /** For the errors: names the operation without an id. */
   what: string;
+  /** Whose share of the calls it takes; the reads of the jobs and webhooks go one by one and need none. */
+  tenantId?: string;
   idempotencyKey?: string;
   body?: unknown;
 }
@@ -92,7 +94,7 @@ export class PaymentProviderClient implements PaymentProvider {
   async createCheckoutSession(input: CreateCheckoutSessionInput): Promise<ProviderCheckoutSession> {
     const { depositId, tenantId, amount, successUrl, cancelUrl } = input;
     const body = { amount, currency: CURRENCY, metadata: { tenantId, depositId }, successUrl, cancelUrl };
-    return toSession(await this.send({ method: "POST", path: "/v1/checkout-sessions", what: "creating a checkout session", idempotencyKey: depositId, body }));
+    return toSession(await this.send({ method: "POST", path: "/v1/checkout-sessions", what: "creating a checkout session", tenantId, idempotencyKey: depositId, body }));
   }
 
   async getCheckoutSession(id: string): Promise<ProviderCheckoutSession | null> {
@@ -103,7 +105,7 @@ export class PaymentProviderClient implements PaymentProvider {
   async createPayout(input: CreatePayoutInput): Promise<ProviderPayout> {
     const { withdrawalId, tenantId, userId, amount } = input;
     const body = { amount, currency: CURRENCY, destination: userId, metadata: { tenantId, withdrawalId } };
-    return toPayout(await this.send({ method: "POST", path: "/v1/payouts", what: "creating a payout", idempotencyKey: withdrawalId, body }));
+    return toPayout(await this.send({ method: "POST", path: "/v1/payouts", what: "creating a payout", tenantId, idempotencyKey: withdrawalId, body }));
   }
 
   async getPayout(id: string): Promise<ProviderPayout | null> {
@@ -126,7 +128,7 @@ export class PaymentProviderClient implements PaymentProvider {
         }
         if (!response.ok) throw await unexpectedStatus(response);
         return parseJson(await response.text());
-      });
+      }, call.tenantId);
     } catch (error) {
       throw failureOf(error, call.what);
     }

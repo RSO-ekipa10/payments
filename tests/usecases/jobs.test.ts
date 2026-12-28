@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { Deposit } from "../../src/domain/deposit.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
-import { PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
+import { DEBIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -212,6 +213,87 @@ describe("checkDeposits", () => {
   });
 });
 
+describe("a deposit that gets its link while the job works through the ones before it", () => {
+  it("is not failed: its user pays and gets the credits", async () => {
+    const saga = await setupSaga();
+    const first = await depositWithoutSession(saga);
+    const late = { idempotencyKey: `d-${++keys}`, amount: 900 };
+    saga.provider.failNext(new PaymentProviderUnavailable("down"));
+    await expect(createDeposit(saga.deps, tenantCaller(), late)).rejects.toMatchObject({ code: "provider_unavailable" });
+    saga.clock.advanceMs(31 * MINUTE);
+    // Both are claimed at once. Before it is the second one's turn, its user asks again and gets the link.
+    const { traces } = saga.deps;
+    const deps = {
+      ...saga.deps,
+      traces: {
+        current: () => traces.current(),
+        resume: async <T>(row: { tenantId: string; traceparent: string | null }, name: string, work: () => Promise<T>): Promise<T> => {
+          if ((row as Deposit).id !== first.id) await createDeposit(saga.deps, tenantCaller(), late);
+          return traces.resume(row, name, work);
+        },
+      },
+    };
+
+    await checkDeposits(deps, BATCH);
+
+    const second = saga.deposits().find((deposit) => deposit.id !== first.id)!;
+    expect(saga.deposits().find((deposit) => deposit.id === first.id)).toMatchObject({ status: "failed", failureReason: "provider_unavailable" });
+    expect(second).toMatchObject({ status: "pending" });
+    saga.provider.pay(second.providerSessionId!);
+    saga.clock.advanceMs(5 * MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits().find((deposit) => deposit.id === second.id)).toMatchObject({ status: "succeeded" });
+  });
+});
+
+describe("a debit that never gets a result", () => {
+  it("says why at each try, and calls for a look after many", async () => {
+    const saga = await setupSaga();
+    const debit = () => Promise.resolve({ kind: "unknown", reason: "trading answered PERMISSION_DENIED" } as const);
+    const deps = { ...saga.deps, trading: { debit } };
+    await requestWithdrawal(deps, tenantCaller(), { idempotencyKey: "never", amount: 400 });
+    const tries = DEBIT_ALERT_ATTEMPTS + 2;
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      saga.clock.advanceMs(saga.withdrawals()[0]!.nextDebitAt!.getTime() - saga.clock.now().getTime());
+      expect(await retryDebits(deps, BATCH)).toBe(1);
+    }
+
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "requested" });
+    const lines = saga.logger.lines.filter((line) => line.level === "warn" || line.level === "error");
+    expect(lines).toHaveLength(tries);
+    expect(JSON.stringify(lines[0])).toContain("PERMISSION_DENIED");
+    expect(errorLines(saga).length).toBeGreaterThanOrEqual(2);
+    expect(lines.at(-1)?.level).toBe("error");
+    expect(lines[0]?.level).toBe("warn");
+  });
+});
+
+describe("a shutdown in the middle of a pass", () => {
+  it("ends after the row in hand, in every tenant and every job", async () => {
+    const saga = await setupSaga();
+    for (let i = 0; i < 3; i += 1) await debitedWithdrawal(saga);
+    await requestWithdrawal(saga.deps, tenantCaller("user-1", TENANT_B), { idempotencyKey: "b", amount: 400 });
+    let stopped = false;
+    const create = saga.provider.createPayout.bind(saga.provider);
+    let calls = 0;
+    saga.provider.createPayout = (input) => {
+      calls += 1;
+      stopped = true;
+      return create(input);
+    };
+
+    await runDueWork(saga.deps, BATCH, () => stopped);
+    expect(calls).toBe(1);
+
+    // The others were claimed and come due again when their lease ends.
+    stopped = false;
+    saga.provider.createPayout = create;
+    saga.clock.advanceMs(10 * MINUTE);
+    await runDueWork(saga.deps, BATCH);
+    expect(saga.provider.payouts()).toHaveLength(4);
+  });
+});
+
 describe("retryDebits", () => {
   it("repeats a debit whose answer got lost with the same withdrawal id, and trading takes the credits once", async () => {
     const saga = await setupSaga();
@@ -372,6 +454,27 @@ describe("sendPayouts", () => {
     await sendPayouts(saga.deps, BATCH);
 
     expect(saga.withdrawals()[0]).toMatchObject({ status: "failed", reason: "payout_lost" });
+  });
+
+  it.each([401, 403, 404, 409, 415])("does not refund a payout that was paid but whose answer got lost, when the repeat is refused with %s", async (status) => {
+    const saga = await setupSaga();
+    await debitedWithdrawal(saga);
+    saga.provider.loseNextAnswers("createPayout");
+    await sendPayouts(saga.deps, BATCH);
+    saga.provider.settlePayouts();
+
+    saga.provider.failNext(new PaymentProviderRejected(status, null, "refused"));
+    saga.clock.advanceMs(10 * MINUTE);
+    await sendPayouts(saga.deps, BATCH);
+
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited" });
+    expect(types(saga)).toEqual([]);
+    expect(errorLines(saga)).toHaveLength(1);
+
+    saga.clock.advanceMs(10 * MINUTE);
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "paid_out" });
+    expect(types(saga)).toEqual(["WithdrawalSucceeded"]);
   });
 
   it("fails the withdrawal when the provider refuses the payout, but keeps trying on a reused key, which may mean a payout exists", async () => {

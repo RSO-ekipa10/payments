@@ -24,6 +24,7 @@ import type { PaymentsDeps } from "../../src/usecases/ports.js";
 import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { eventually } from "../support/eventually.js";
 import { RecordingLogger, createCore, tenantCaller } from "../support/harness.js";
+import { freePort } from "../support/ports.js";
 import { startTraceStore } from "../support/traces.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
@@ -239,7 +240,7 @@ describe("the outbox relay over NATS", () => {
     const { deposit } = await createDeposit(deps, tenantCaller("user-1", tenantId), { idempotencyKey: "pay-me", amount: 2500 });
     deps.provider.pay(deposit.providerSessionId!);
     await handleProviderEvent(deps, { id: "evt_paid", type: "checkout.session.completed", objectKind: "checkout_session", objectId: deposit.providerSessionId!, correlationId: "corr-paid" });
-    const publisher = new NatsEventPublisher(natsUrl, logger, 86_400_000);
+    const publisher = new NatsEventPublisher(natsUrl, logger, { maxAgeMs: 86_400_000 });
     const relay = new OutboxRelay({ store, publisher, clock: deps.clock, logger, pollMs: 10 });
 
     const manager = await jetstreamManager(nats);
@@ -263,7 +264,7 @@ describe("the outbox relay over NATS", () => {
   });
 
   it("sends the headers it is given beside the message id", async () => {
-    const publisher = new NatsEventPublisher(natsUrl, logger, 86_400_000);
+    const publisher = new NatsEventPublisher(natsUrl, logger, { maxAgeMs: 86_400_000 });
     const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
     const subject = `chance.payments.DepositSucceeded.${tenant(9)}`;
     const now = new Date();
@@ -274,6 +275,56 @@ describe("the outbox relay over NATS", () => {
     const stored = await (await jetstreamManager(nats)).streams.getMessage("PAYMENTS", { last_by_subj: subject });
     expect([stored?.header.get("Nats-Msg-Id"), stored?.header.get("traceparent")]).toEqual(["evt-headers", traceparent]);
     expect(stored?.json()).toEqual(event);
+  });
+});
+
+describe("the PAYMENTS stream", () => {
+  const event = (id: string, padding = "") => ({ specversion: "1.0", id, type: "t", source: "/chance/payments", subject: "s", time: "2026-11-01T10:00:00Z", data: { padding } }) as never;
+  const broker = (port: number) =>
+    new GenericContainer("nats:2.15.2-alpine").withCommand(["--jetstream"]).withExposedPorts({ container: 4222, host: port }).withWaitStrategy(Wait.forLogMessage(/Server is ready/)).start();
+  let port = 0;
+  let own: StartedTestContainer;
+
+  beforeAll(async () => {
+    port = await freePort();
+    own = await broker(port);
+  });
+  afterAll(async () => {
+    await own?.stop();
+  });
+
+  it("is made again on the same connection when the broker comes back without its disk", async () => {
+    const publisher = new NatsEventPublisher(`nats://127.0.0.1:${port}`, logger);
+    await publisher.publish("chance.payments.DepositSucceeded.t1", event("e1"), "e1");
+    const { nc } = await publisher.ready();
+
+    await own.stop();
+    own = await broker(port);
+
+    await vi.waitFor(() => publisher.publish("chance.payments.DepositSucceeded.t1", event("e2"), "e2"), { timeout: 20_000, interval: 300 });
+    expect((await publisher.ready()).nc).toBe(nc);
+    const { config, state } = await (await jetstreamManager(nc)).streams.info("PAYMENTS");
+    expect(state.messages).toBe(1);
+    expect(config).toMatchObject({ max_bytes: 192 * 1024 * 1024, discard: "new" });
+    await publisher.close();
+  }, 60_000);
+
+  it("refuses new events when it is full and keeps the old ones, until a larger size makes room", async () => {
+    const small = new NatsEventPublisher(`nats://127.0.0.1:${port}`, logger, { maxMib: 1 });
+    const large = "x".repeat(300_000);
+    await small.publish("chance.payments.DepositSucceeded.t1", event("f1", large), "f1");
+    await small.publish("chance.payments.DepositSucceeded.t1", event("f2", large), "f2");
+    await small.publish("chance.payments.DepositSucceeded.t1", event("f3", large), "f3");
+    await expect(small.publish("chance.payments.DepositSucceeded.t1", event("f4", large), "f4")).rejects.toThrow("maximum bytes exceeded");
+    const manager = await jetstreamManager((await small.ready()).nc);
+    const before = (await manager.streams.info("PAYMENTS")).state;
+
+    const larger = new NatsEventPublisher(`nats://127.0.0.1:${port}`, logger, { maxMib: 2 });
+    await larger.publish("chance.payments.DepositSucceeded.t1", event("f4", large), "f4");
+    const after = (await manager.streams.info("PAYMENTS")).state;
+    expect(after.first_seq).toBe(before.first_seq);
+    expect(after.messages).toBe(before.messages + 1);
+    await Promise.all([small.close(), larger.close()]);
   });
 });
 
@@ -319,7 +370,7 @@ describe("concurrent work over PostgreSQL", () => {
     };
     const deps = depsOver({ store: smallStore, provider });
 
-    const creating = Array.from({ length: 6 }, (_, n) => createDeposit(deps, tenantCaller("user-1", tenantId), { idempotencyKey: `slow-${n}`, amount: 100 }));
+    const creating = Array.from({ length: 6 }, (_, n) => createDeposit(deps, tenantCaller(`user-${n}`, tenantId), { idempotencyKey: `slow-${n}`, amount: 100 }));
     await new Promise((resolve) => setTimeout(resolve, 300));
     const started = Date.now();
     await smallStore.ping();
