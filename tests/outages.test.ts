@@ -563,6 +563,29 @@ describe("the running service while its neighbours fail", () => {
     expect(logged("The payment provider failed a deposit check; it is tried again later")).toHaveLength(1);
   });
 
+  it("takes no more events once it stops, however long a job still waits: they are another instance's by then", async () => {
+    stopTheClock();
+    const [provider, broker] = [await paymentProvider(), await runningBroker()];
+    provider.state = "down";
+    const { stop, deposit } = await start({ ...provider.settings, ...broker.settings, OUTGOING_ATTEMPTS: "1", PROVIDER_TIMEOUT_MS: "9000" });
+    await broker.found();
+    expect(await deposit("waiting")).toMatchObject({ status: 503 });
+    provider.state = "silent";
+    later(61_000);
+    await vi.waitFor(() => expect(provider.received).toHaveLength(2), PATIENT);
+
+    const stopped = stop();
+    cleanups.pop();
+    await vi.waitFor(() => expect(broker.names.length - broker.open).toBeGreaterThan(0), PATIENT);
+    broker.publish("TRADING", `chance.trading.WithdrawalRefunded.${TENANT_A}`, {});
+    await pause(300);
+    expect(exits).toEqual([]);
+    expect(broker.verdicts).toEqual([]);
+
+    await provider.stop();
+    await stopped;
+  });
+
   it("keeps the gRPC connection to trading until the job has the answer to its debit, and closes it then", async () => {
     stopTheClock();
     const [debits, tokens] = [await grpcTrading(), await tokenEndpoint()];
