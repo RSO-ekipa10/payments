@@ -212,17 +212,17 @@ describe("the policy of outgoing calls, with its defaults", () => {
   });
 
   describe("limit on calls at the same time", () => {
-    it("refuses the eleventh at once, without an attempt or a retry, and takes calls again when one has ended", async () => {
+    it("refuses the twenty-first at once, without an attempt or a retry, and takes calls again when one has ended", async () => {
       const { call, starts } = remote();
-      const running = Array.from({ length: 10 }, () => call("slow"));
+      const running = Array.from({ length: 20 }, () => call("slow"));
 
       await expect(call("ok")).resolves.toBeInstanceOf(BulkheadRejectedError);
-      expect(starts).toHaveLength(10);
+      expect(starts).toHaveLength(20);
 
       await vi.advanceTimersByTimeAsync(2 * SECOND);
-      await expect(Promise.all(running)).resolves.toEqual(Array.from({ length: 10 }, () => "slow"));
+      await expect(Promise.all(running)).resolves.toEqual(Array.from({ length: 20 }, () => "slow"));
       await expect(call("ok")).resolves.toBe("ok");
-      expect(starts).toHaveLength(11);
+      expect(starts).toHaveLength(21);
     });
 
     it("keeps a call's place while it waits for its next attempt", async () => {

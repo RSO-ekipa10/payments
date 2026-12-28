@@ -81,7 +81,9 @@ env:
   # For the provider and trading each: calls at the same time, attempts and the pauses between them, the time after which
   # no attempt starts any more, and how long an open circuit refuses calls (Keycloak's too). Keep the budget plus the
   # timeouts under the 30 s after which the gateway gives up and the debit job takes over a withdrawal.
-  OUTGOING_CONCURRENCY: "10"
+  # OUTGOING_CONCURRENCY_PER_TENANT is how many of the calls at the same time one organization may have.
+  OUTGOING_CONCURRENCY: "20"
+  OUTGOING_CONCURRENCY_PER_TENANT: "10"
   OUTGOING_ATTEMPTS: "3"
   OUTGOING_RETRY_INITIAL_MS: "250"
   OUTGOING_RETRY_MAX_MS: "2000"

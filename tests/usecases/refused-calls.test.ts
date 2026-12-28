@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResilienceSettings } from "../../src/adapters/http/resilience.js";
 import { PaymentProviderClient } from "../../src/adapters/provider/payment-provider-client.js";
 import { TradingClient } from "../../src/adapters/trading/trading-client.js";
@@ -8,7 +8,7 @@ import { checkDeposits, retryDebits, sendPayouts } from "../../src/usecases/jobs
 import type { PaymentsDeps } from "../../src/usecases/ports.js";
 import { handleProviderEvent } from "../../src/usecases/provider-events.js";
 import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
-import { tenantCaller } from "../support/harness.js";
+import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
 import type { Saga } from "../support/saga.js";
 
@@ -200,5 +200,36 @@ describe.each(OBSTACLES)("a call refused by %s", (_name, settings, block) => {
 
     expect(saga.withdrawals()[0]?.status).toBe("paid_out");
     expect(keysOf("/v1/payouts")).toEqual([withdrawal.id]);
+  });
+});
+
+describe("an organization with many calls to a side that does not answer", () => {
+  it("gets no more than its share, and the others go on", async () => {
+    const saga = await setupSaga();
+    const waiting: (() => void)[] = [];
+    let slow = true;
+    const answers: typeof fetch = async (input, init) => {
+      if (slow) await new Promise<void>((resolve) => waiting.push(resolve));
+      return new Remote().fetch(input, init);
+    };
+    const common = { fetch: answers, maxConcurrent: 4, maxConcurrentPerTenant: 2 };
+    const provider = new PaymentProviderClient({ baseUrl: "http://provider.test", apiKey: "only-in-tests", ...common });
+    const trading = new TradingClient({ baseUrl: "http://trading.test", tokens: { token: () => Promise.resolve("t"), forget: () => undefined }, ...common });
+    const deps = { ...saga.deps, provider, trading };
+    const deposit = (n: number, tenantId: string) => createDeposit(deps, tenantCaller(`user-${n}`, tenantId), { idempotencyKey: `d-${n}`, amount: 500 });
+    const withdraw = (n: number, tenantId: string) => requestWithdrawal(deps, tenantCaller(`user-${n}`, tenantId), { idempotencyKey: `w-${n}`, amount: 300 });
+
+    const busy = [deposit(1, TENANT_A), deposit(2, TENANT_A), withdraw(1, TENANT_A), withdraw(2, TENANT_A)];
+    await vi.waitFor(() => expect(waiting).toHaveLength(4));
+    await expect(deposit(3, TENANT_A)).rejects.toMatchObject({ code: "provider_unavailable" });
+    await expect(withdraw(3, TENANT_A)).rejects.toMatchObject({ code: "trading_unavailable" });
+
+    slow = false;
+    await expect(deposit(4, TENANT_B)).resolves.toMatchObject({ deposit: { status: "pending", checkoutUrl: expect.stringContaining("http://pay.example/") } });
+    await expect(withdraw(4, TENANT_B)).resolves.toMatchObject({ withdrawal: { status: "debited" } });
+
+    for (const answer of waiting) answer();
+    await Promise.all(busy);
+    await expect(deposit(3, TENANT_A)).resolves.toMatchObject({ deposit: { status: "pending" } });
   });
 });

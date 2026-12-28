@@ -86,7 +86,7 @@ export interface Config {
   /** The longest one HTTP attempt may take, by who is called. */
   timeouts: { providerMs: number; tradingMs: number; keycloakMs: number; exchangeRatesMs: number };
   /** Retries, circuit and concurrency limit of the calls to each of them (src/adapters/http/resilience.ts). */
-  outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
+  outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent" | "maxConcurrentPerTenant">>;
   checkout: CheckoutConfig;
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
@@ -280,6 +280,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (metricsPort === port) problems.push("METRICS_PORT must differ from PORT (the API port never serves /metrics)");
 
   const maxInFlight = integer("MAX_REQUESTS_IN_FLIGHT", 100, 1, 10_000);
+  const maxConcurrent = integer("OUTGOING_CONCURRENCY", 20, 1, 1000);
   const config: Config = {
     appEnv,
     isLocal,
@@ -312,7 +313,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       retryMaxMs: integer("OUTGOING_RETRY_MAX_MS", 2000, 1, 60_000),
       budgetMs: integer("OUTGOING_BUDGET_MS", 6000, 0, 60_000),
       breakerOpenMs: integer("OUTGOING_CIRCUIT_OPEN_MS", 10_000, 100, 600_000),
-      maxConcurrent: integer("OUTGOING_CONCURRENCY", 10, 1, 1000),
+      maxConcurrent,
+      maxConcurrentPerTenant: integer("OUTGOING_CONCURRENCY_PER_TENANT", Math.ceil(maxConcurrent / 2), 1, maxConcurrent),
     },
     checkout,
     auth,

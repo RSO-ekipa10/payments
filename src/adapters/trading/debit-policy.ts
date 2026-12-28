@@ -49,7 +49,7 @@ export class DebitPolicy {
     this.trading = wrap(circuitPolicy(settings), attemptTimeout(settings));
   }
 
-  async run(attempt: DebitAttempt): Promise<DebitOutcome> {
+  async run(tenantId: string, attempt: DebitAttempt): Promise<DebitOutcome> {
     // A circuit that opens between two attempts refuses the next one, but the first may have reached trading.
     let sent = false;
     let tokenRenewed = false;
@@ -60,15 +60,15 @@ export class DebitPolicy {
       throw new StaleToken();
     };
     try {
-      return await this.limit.execute(() =>
+      const attempts = () =>
         this.retry.execute(async () => {
           const token = await this.serviceToken();
           return this.trading.execute(({ signal }) => {
             sent = true;
             return attempt(token, signal).catch(renewTokenOnce);
           });
-        }),
-      );
+        });
+      return await this.limit.execute(attempts, tenantId);
     } catch (error) {
       if (refusedAtOnce(rootOf(error)) && !sent) return { kind: "not_sent", reason: reasonOf(error) };
       return { kind: "unknown", reason: reasonOf(error) };

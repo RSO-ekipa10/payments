@@ -129,8 +129,9 @@ service, but its rates are for information only and may not be passed on as a se
 The calls to the provider, to trading and for the exchange rates run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel),
 from the outside in:
 
-1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (10), without a queue. A slow side takes these
-   ten at most, never every request.
+1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (20), without a queue. A slow side takes these
+   at most, never every request, and one organization half of them (`OUTGOING_CONCURRENCY_PER_TENANT`), so that it cannot
+   shut the others out.
 2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
    pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
    answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` (6 s) after the call began, so a silent
@@ -281,7 +282,8 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `EXCHANGE_RATE_API_KEY` | yes | The key of the service with the exchange rates. Optional: without it the service is never asked, and the wallet shows euros alone |
 | `EXCHANGE_RATE_API_URL` | no | Its address (`https://v6.exchangerate-api.com`); only `https`, except with `APP_ENV=local` |
 | `PROVIDER_TIMEOUT_MS`, `TRADING_TIMEOUT_MS`, `KEYCLOAK_TIMEOUT_MS`, `EXCHANGE_RATE_TIMEOUT_MS` | no | One attempt of a call to each (3000; 100 to 60000); this and the next five: see "Outgoing calls" |
-| `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (10; 1 to 1000) |
+| `OUTGOING_CONCURRENCY` | no | Calls to the provider, and as many to trading, at the same time (20; 1 to 1000) |
+| `OUTGOING_CONCURRENCY_PER_TENANT` | no | How many of those one organization may have (half of them; 1 to `OUTGOING_CONCURRENCY`) |
 | `OUTGOING_ATTEMPTS` | no | Attempts per call, the first one included (3; 1 to 10) |
 | `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | no | The first and the longest pause between attempts (250 and 2000; 1 to 10000 and 1 to 60000) |
 | `OUTGOING_BUDGET_MS` | no | How long after its start a call may begin another attempt (6000; 0 to 60000) |

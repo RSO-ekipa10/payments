@@ -34,8 +34,10 @@ export interface ResilienceSettings {
   breakerAfter?: number;
   /** How long the circuit stays open before trial attempts. Default 10000. */
   breakerOpenMs?: number;
-  /** Calls to the other side at the same time; one more is refused at once. Default 10. */
+  /** Calls to the other side at the same time; one more is refused at once. Default 20. */
   maxConcurrent?: number;
+  /** How many of those may be for one organization. Default half of them. */
+  maxConcurrentPerTenant?: number;
   fetch?: typeof fetch;
 }
 
@@ -93,8 +95,17 @@ export function mayPassSoon(error: unknown): boolean {
   return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
 }
 
+/** The organization has its share of the calls to one side under way. */
+export class TenantShareTaken extends Error {
+  constructor() {
+    super("too many calls of this organization at the same time");
+    this.name = "TenantShareTaken";
+  }
+}
+
 /** Refused here, without asking the other side: its circuit is open or too many calls to it are under way. */
-export const refusedAtOnce = (error: unknown): boolean => error instanceof BrokenCircuitError || error instanceof BulkheadRejectedError;
+export const refusedAtOnce = (error: unknown): boolean =>
+  error instanceof BrokenCircuitError || error instanceof BulkheadRejectedError || error instanceof TenantShareTaken;
 
 /** The other side cannot be used right now, whatever is asked of it. */
 export const isOutage = (error: unknown): boolean => mayPassSoon(error) || refusedAtOnce(error);
@@ -171,9 +182,31 @@ export function attemptTimeout(settings: ResilienceSettings = {}) {
   return timeout(settings.timeoutMs ?? 3000, TimeoutStrategy.Aggressive);
 }
 
-/** The calls to one remote side at the same time. No queue: waiting for a place would only add to the caller's wait. */
+/**
+ * The calls to one remote side at the same time, in all and for one organization: while the side is slow, a busy
+ * organization would otherwise hold every place. No queue: waiting for a place would only add to the caller's wait.
+ */
 export function concurrencyLimit(settings: ResilienceSettings = {}) {
-  return bulkhead(settings.maxConcurrent ?? 10, 0);
+  const places = settings.maxConcurrent ?? 20;
+  const share = settings.maxConcurrentPerTenant ?? Math.ceil(places / 2);
+  const all = bulkhead(places, 0);
+  const underWay = new Map<string, number>();
+  return {
+    /** Without a tenant only the limit for all counts. */
+    async execute<T>(call: () => Promise<T>, tenantId?: string): Promise<T> {
+      if (tenantId === undefined) return all.execute(call);
+      const before = underWay.get(tenantId) ?? 0;
+      if (before >= share) throw new TenantShareTaken();
+      underWay.set(tenantId, before + 1);
+      try {
+        return await all.execute(call);
+      } finally {
+        const left = (underWay.get(tenantId) ?? 1) - 1;
+        if (left === 0) underWay.delete(tenantId);
+        else underWay.set(tenantId, left);
+      }
+    },
+  };
 }
 
 /**
@@ -187,7 +220,8 @@ export function resiliencePolicy(settings: ResilienceSettings = {}) {
   const again = retryPolicy(settings);
   const attempt = wrap(circuitPolicy(settings), attemptTimeout(settings));
   return {
-    execute: <T>(call: (context: { signal: AbortSignal }) => Promise<T>): Promise<T> => limit.execute(() => again.execute(() => attempt.execute(call))),
+    execute: <T>(call: (context: { signal: AbortSignal }) => Promise<T>, tenantId?: string): Promise<T> =>
+      limit.execute(() => again.execute(() => attempt.execute(call)), tenantId),
   };
 }
 
@@ -208,5 +242,6 @@ export async function unexpectedStatus(response: Response): Promise<UnexpectedSt
 export function describeFailure(error: unknown): string {
   if (error instanceof BrokenCircuitError) return "circuit open";
   if (error instanceof BulkheadRejectedError) return "too many calls at the same time";
+  if (error instanceof TenantShareTaken) return error.message;
   return (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 300);
 }

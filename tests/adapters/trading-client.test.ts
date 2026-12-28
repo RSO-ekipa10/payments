@@ -141,7 +141,9 @@ describe("TradingClient", () => {
     const narrow = trading({ maxConcurrent: 1, timeoutMs: 1000, attempts: 1 });
     const slow = narrow.debit(debit);
 
-    expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
+    const other = { ...debit, withdrawalId: OTHER_WITHDRAWAL_ID };
+    expect(await narrow.debit(other)).toEqual({ kind: "not_sent", reason: "too many calls of this organization at the same time" });
+    expect(await narrow.debit({ ...other, tenantId: "another" })).toEqual({ kind: "not_sent", reason: "too many calls at the same time" });
     expect((await slow).kind).toBe("unknown");
     expect(debitCalls().map((call) => call.headers["idempotency-key"])).toEqual([WITHDRAWAL_ID]);
     expect(await narrow.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID })).toEqual({ kind: "debited" });

@@ -121,7 +121,7 @@ export class TradingGrpcClient implements Trading {
     // The int32 of the message would make 10 of 10.5 and 100 of 4294967396, and trading would debit that.
     if (!isValidAmount(amount)) return { kind: "not_sent", reason: `the amount is no whole number from ${AMOUNT_MIN} to ${AMOUNT_MAX}` };
     const message: DebitRequestMessage = { withdrawal_id: withdrawalId, tenant_id: tenantId, user_id: userId, amount };
-    return this.policy.run(async (token) => {
+    return this.policy.run(tenantId, async (token) => {
       try {
         return outcomeOf(await this.send(message, metadataOf(token, request.correlationId)), message);
       } catch (error) {
