@@ -1,6 +1,8 @@
 {{- if .Values.networkPolicy.enabled }}
-# Only the API gateway and the payment provider may reach the HTTP port (the smoke test Pod of this release is
-# admitted as well), and only the namespace of Prometheus the metrics port.
+# In: only the API gateway and the payment provider may reach the HTTP port (the smoke test Pod of this release is
+# admitted as well), and only the namespace of Prometheus the metrics port. Out: what networkPolicy.egress lists, so that a
+# Pod somebody has taken over reaches neither the other services nor the metadata address of the machine, which hands out
+# the machine's own token. The smoke test asks the Service from outside, so the policy leaves its Pod out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -11,7 +13,9 @@ spec:
   podSelector:
     matchLabels:
       {{- include "payments.selectorLabels" . | nindent 6 }}
-  policyTypes: ["Ingress"]
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }
+  policyTypes: ["Ingress", "Egress"]
   ingress:
     - from:
         - namespaceSelector:
@@ -38,5 +42,45 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.metrics.namespace | quote }}
       ports:
         - port: metrics
+          protocol: TCP
+  egress:
+    {{- range .Values.networkPolicy.egress.apps }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .name }}
+      ports:
+        {{- range .ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+    # The traces: any Pod of that namespace, whichever takes them.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.egress.traces.namespace | quote }}
+      ports:
+        - port: {{ .Values.networkPolicy.egress.traces.port }}
+          protocol: TCP
+    {{- if .Values.networkPolicy.egress.internet }}
+    # The exchange rates. A policy knows no names, so it is every public address over HTTPS, and no private one.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]
+      ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
           protocol: TCP
 {{- end }}

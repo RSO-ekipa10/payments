@@ -150,6 +150,9 @@ probes:
   readiness:
     path: /health/ready
     periodSeconds: 10
+    # Its look at the database may wait 3 s for a connection. At the usual second, a slow database takes the Pod out of
+    # the Service, and requests that would have been answered late get none.
+    timeoutSeconds: 4
     failureThreshold: 3
   liveness:
     path: /health/live
@@ -170,6 +173,20 @@ networkPolicy:
   # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
   metrics:
     namespace: monitoring
+  # Where the service may go: Pods of its own namespace by name and the port of the container, not of the Service.
+  egress:
+    apps:
+      - { name: postgres, ports: [5432] }
+      - { name: nats, ports: [4222] }
+      - { name: identity, ports: [8080] }
+      - { name: payment-provider, ports: [8080] }
+      # REST and gRPC
+      - { name: trading, ports: [8081, 8082] }
+    traces:
+      namespace: monitoring
+      port: 4318
+    # For the exchange rates.
+    internet: true
 
 # Smoke test of every deploy, through the Service: the service is ready, and its API refuses a request without a token.
 smokeTest:

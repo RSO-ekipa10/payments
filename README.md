@@ -402,7 +402,9 @@ all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters
   and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
   `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
-  reaches the port. `podAnnotations` adds further annotations to the Pods and refuses the `prometheus.io/` ones.
+  reaches the port. The same policy lets the service itself open connections only to what `networkPolicy.egress` lists:
+  the database, the broker, the identity provider, the payment provider, trading, the store of the traces and, for the
+  exchange rates, public addresses over HTTPS. A new neighbour needs a line there. `podAnnotations` adds further annotations to the Pods and refuses the `prometheus.io/` ones.
 
 ### What becomes of the money
 
@@ -480,8 +482,8 @@ service of the platform.
   the service's own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
-  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
-  the store may need one that lets this namespace in.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. `networkPolicy.egress.traces` names the namespace and the port of the
+  store, which may need a rule of its own that lets this namespace in.
 
 ## Run and test
 
@@ -533,6 +535,7 @@ once and pushes it to Docker Hub. The steps live in the organization's shared wo
 the smoke test and has a failed version taken back.
 
 An update begins with a canary (`templates/canary.yaml`, ADR-075; `deployments` turns it on): one Pod of the new version gets a
-share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx.
+share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx,
+except the `503` of a feature flag that is off.
 Only then does the Deployment get the version; when the canary fails, it stays as it was. A Pod whose smoke test fails from
 the start gets no request at all, since the Service sends them only to Pods whose containers are all ready.
