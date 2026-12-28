@@ -118,8 +118,12 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
         await attachSession(deps, deposit, await requestCheckoutSession(deps, deposit));
         return;
       }
-      deps.logger.error({ depositId: deposit.id }, "A deposit got no checkout session before it expired: it fails");
-      await settle({ to: "failed", reason: "provider_unavailable" });
+      await onPendingDeposit(deps, deposit, async (repos, current, now) => {
+        // A repeat of the request may have brought a session since the claim, and its user may be paying right now.
+        if (current.providerSessionId !== null) return;
+        deps.logger.error({ depositId: deposit.id }, "A deposit got no checkout session before it expired: it fails");
+        await settleDeposit(repos, deps, current, { to: "failed", reason: "provider_unavailable" }, jobCaller("deposit-check", current.id), now);
+      });
       return;
     }
     const session = await deps.provider.getCheckoutSession(deposit.providerSessionId);

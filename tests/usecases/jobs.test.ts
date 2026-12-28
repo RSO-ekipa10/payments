@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Deposit } from "../../src/domain/deposit.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
 import { PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
@@ -209,6 +210,39 @@ describe("checkDeposits", () => {
 
     expect(errorLines(saga)).toEqual([expect.objectContaining({ fields: expect.objectContaining({ job: "deposit check" }) })]);
     expect(saga.deposits().map((deposit) => deposit.checkAttempts).sort()).toEqual([0, 1]);
+  });
+});
+
+describe("a deposit that gets its link while the job works through the ones before it", () => {
+  it("is not failed: its user pays and gets the credits", async () => {
+    const saga = await setupSaga();
+    const first = await depositWithoutSession(saga);
+    const late = { idempotencyKey: `d-${++keys}`, amount: 900 };
+    saga.provider.failNext(new PaymentProviderUnavailable("down"));
+    await expect(createDeposit(saga.deps, tenantCaller(), late)).rejects.toMatchObject({ code: "provider_unavailable" });
+    saga.clock.advanceMs(31 * MINUTE);
+    // Both are claimed at once. Before it is the second one's turn, its user asks again and gets the link.
+    const { traces } = saga.deps;
+    const deps = {
+      ...saga.deps,
+      traces: {
+        current: () => traces.current(),
+        resume: async <T>(row: { tenantId: string; traceparent: string | null }, name: string, work: () => Promise<T>): Promise<T> => {
+          if ((row as Deposit).id !== first.id) await createDeposit(saga.deps, tenantCaller(), late);
+          return traces.resume(row, name, work);
+        },
+      },
+    };
+
+    await checkDeposits(deps, BATCH);
+
+    const second = saga.deposits().find((deposit) => deposit.id !== first.id)!;
+    expect(saga.deposits().find((deposit) => deposit.id === first.id)).toMatchObject({ status: "failed", failureReason: "provider_unavailable" });
+    expect(second).toMatchObject({ status: "pending" });
+    saga.provider.pay(second.providerSessionId!);
+    saga.clock.advanceMs(5 * MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits().find((deposit) => deposit.id === second.id)).toMatchObject({ status: "succeeded" });
   });
 });
 
