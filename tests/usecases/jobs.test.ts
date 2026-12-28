@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Deposit } from "../../src/domain/deposit.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
-import { PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
+import { DEBIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -243,6 +243,54 @@ describe("a deposit that gets its link while the job works through the ones befo
     saga.clock.advanceMs(5 * MINUTE);
     await checkDeposits(saga.deps, BATCH);
     expect(saga.deposits().find((deposit) => deposit.id === second.id)).toMatchObject({ status: "succeeded" });
+  });
+});
+
+describe("a debit that never gets a result", () => {
+  it("says why at each try, and calls for a look after many", async () => {
+    const saga = await setupSaga();
+    const debit = () => Promise.resolve({ kind: "unknown", reason: "trading answered PERMISSION_DENIED" } as const);
+    const deps = { ...saga.deps, trading: { debit } };
+    await requestWithdrawal(deps, tenantCaller(), { idempotencyKey: "never", amount: 400 });
+    const tries = DEBIT_ALERT_ATTEMPTS + 2;
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      saga.clock.advanceMs(saga.withdrawals()[0]!.nextDebitAt!.getTime() - saga.clock.now().getTime());
+      expect(await retryDebits(deps, BATCH)).toBe(1);
+    }
+
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "requested" });
+    const lines = saga.logger.lines.filter((line) => line.level === "warn" || line.level === "error");
+    expect(lines).toHaveLength(tries);
+    expect(JSON.stringify(lines[0])).toContain("PERMISSION_DENIED");
+    expect(errorLines(saga).length).toBeGreaterThanOrEqual(2);
+    expect(lines.at(-1)?.level).toBe("error");
+    expect(lines[0]?.level).toBe("warn");
+  });
+});
+
+describe("a shutdown in the middle of a pass", () => {
+  it("ends after the row in hand, in every tenant and every job", async () => {
+    const saga = await setupSaga();
+    for (let i = 0; i < 3; i += 1) await debitedWithdrawal(saga);
+    await requestWithdrawal(saga.deps, tenantCaller("user-1", TENANT_B), { idempotencyKey: "b", amount: 400 });
+    let stopped = false;
+    const create = saga.provider.createPayout.bind(saga.provider);
+    let calls = 0;
+    saga.provider.createPayout = (input) => {
+      calls += 1;
+      stopped = true;
+      return create(input);
+    };
+
+    await runDueWork(saga.deps, BATCH, () => stopped);
+    expect(calls).toBe(1);
+
+    // The others were claimed and come due again when their lease ends.
+    stopped = false;
+    saga.provider.createPayout = create;
+    saga.clock.advanceMs(10 * MINUTE);
+    await runDueWork(saga.deps, BATCH);
+    expect(saga.provider.payouts()).toHaveLength(4);
   });
 });
 

@@ -28,9 +28,15 @@ export const PAYOUT_POLL_MS = 10_000;
  * the credits were refunded.
  */
 export const PAYOUT_ALERT_ATTEMPTS = 60;
+/** The same for a debit, which is repeated once a minute: a role or a secret that is missing at trading never mends by itself. */
+export const DEBIT_ALERT_ATTEMPTS = 10;
 /** Waits after a provider failure: 5 s, doubling up to 5 minutes. */
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 300_000;
+
+/** Whether the service is shutting down. A call to a slow provider takes seconds, and the whole shutdown has ten. */
+export type Stopped = () => boolean;
+const never: Stopped = () => false;
 
 export interface JobCounts {
   deposits: number;
@@ -47,16 +53,19 @@ const reasonOf = (error: unknown): string => (error instanceof Error ? error.mes
 /**
  * Claims the due rows of every tenant that has a schema, one transaction per tenant, then works through them one by
  * one, each in the trace of the request that made it. A tenant or a row that fails is logged and skipped: a row keeps its
- * lease and comes due again. Returns how many rows were claimed.
+ * lease and comes due again. Once `stopped` says so, nothing more is claimed or begun: what is left comes due again too.
+ * Returns how many rows were claimed.
  */
 async function forEachDue<T extends Deposit | Withdrawal>(
   deps: PaymentsDeps,
   job: string,
   claim: (repos: TenantRepositories, now: Date) => Promise<T[]>,
   work: (row: T) => Promise<void>,
+  stopped: Stopped,
 ): Promise<number> {
   let claimed = 0;
   for (const tenantId of await deps.store.repositories.tenants.list()) {
+    if (stopped()) break;
     let rows: T[];
     try {
       rows = await deps.store.tenantTransaction(tenantId, (repos) => claim(repos, deps.clock.now()));
@@ -66,6 +75,7 @@ async function forEachDue<T extends Deposit | Withdrawal>(
     }
     claimed += rows.length;
     for (const row of rows) {
+      if (stopped()) break;
       const step = () =>
         work(row).catch((error: unknown) => {
           deps.logger.error({ err: error, tenantId, job }, "A background step failed; it comes due again when its lease ends");
@@ -86,7 +96,7 @@ async function forEachDue<T extends Deposit | Withdrawal>(
  * leaves it pending, whatever payments' clock says: the provider decides when a session ends. A deposit without a
  * session gets one now, or fails with provider_unavailable once its expiry has passed without one.
  */
-export function checkDeposits(deps: PaymentsDeps, batchSize: number): Promise<number> {
+export function checkDeposits(deps: PaymentsDeps, batchSize: number, stopped = never): Promise<number> {
   return forEachDue(
     deps,
     "deposit check",
@@ -96,6 +106,7 @@ export function checkDeposits(deps: PaymentsDeps, batchSize: number): Promise<nu
       return due;
     },
     (deposit) => checkDeposit(deps, deposit),
+    stopped,
   );
 }
 
@@ -152,7 +163,7 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
 // ---- Debits ----
 
 /** Repeats the debit of every due requested withdrawal, with the same withdrawal id, so trading never takes twice. */
-export function retryDebits(deps: PaymentsDeps, batchSize: number): Promise<number> {
+export function retryDebits(deps: PaymentsDeps, batchSize: number, stopped = never): Promise<number> {
   return forEachDue(
     deps,
     "debit retry",
@@ -166,8 +177,16 @@ export function retryDebits(deps: PaymentsDeps, batchSize: number): Promise<numb
       const { correlationId } = inCorrelationOf(withdrawal, jobCaller("debit-retry", id));
       const outcome = await deps.trading.debit({ withdrawalId: id, tenantId, userId, amount, correlationId });
       const after = await storeDebitOutcome(deps, withdrawal, outcome, "job");
-      deps.logger.info({ withdrawalId: id, outcome: outcome.kind, status: after.status, attempts: after.debitAttempts }, "A debit was repeated");
+      const fields = { withdrawalId: id, outcome: outcome.kind, status: after.status, attempts: after.debitAttempts };
+      if (outcome.kind !== "unknown" && outcome.kind !== "not_sent") {
+        deps.logger.info(fields, "A debit was repeated");
+      } else if (after.debitAttempts >= DEBIT_ALERT_ATTEMPTS) {
+        deps.logger.error({ ...fields, reason: outcome.reason }, "A debit keeps failing and its withdrawal stays requested: this needs a look");
+      } else {
+        deps.logger.warn({ ...fields, reason: outcome.reason }, "A debit was repeated without a result");
+      }
     },
+    stopped,
   );
 }
 
@@ -180,7 +199,7 @@ export function retryDebits(deps: PaymentsDeps, batchSize: number): Promise<numb
  * may exist, so the flag no longer applies), and the create follows the commit with the withdrawal id as
  * Idempotency-Key. With a payout, it is read back until the provider settles it; the webhook usually comes first.
  */
-export function sendPayouts(deps: PaymentsDeps, batchSize: number): Promise<number> {
+export function sendPayouts(deps: PaymentsDeps, batchSize: number, stopped = never): Promise<number> {
   return forEachDue(
     deps,
     "payout",
@@ -202,6 +221,7 @@ export function sendPayouts(deps: PaymentsDeps, batchSize: number): Promise<numb
       return leased;
     },
     (withdrawal) => payoutStep(deps, withdrawal),
+    stopped,
   );
 }
 
@@ -273,9 +293,9 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
 }
 
 /** One pass of every job; a count at the batch size means more may be waiting. */
-export async function runDueWork(deps: PaymentsDeps, batchSize: number): Promise<JobCounts> {
-  const deposits = await checkDeposits(deps, batchSize);
-  const debits = await retryDebits(deps, batchSize);
-  const payouts = await sendPayouts(deps, batchSize);
+export async function runDueWork(deps: PaymentsDeps, batchSize: number, stopped = never): Promise<JobCounts> {
+  const deposits = await checkDeposits(deps, batchSize, stopped);
+  const debits = await retryDebits(deps, batchSize, stopped);
+  const payouts = await sendPayouts(deps, batchSize, stopped);
   return { deposits, debits, payouts };
 }

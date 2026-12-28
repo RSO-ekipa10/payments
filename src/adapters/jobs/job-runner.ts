@@ -1,5 +1,5 @@
 import { runDueWork } from "../../usecases/jobs.js";
-import type { JobCounts } from "../../usecases/jobs.js";
+import type { JobCounts, Stopped } from "../../usecases/jobs.js";
 import type { PaymentsDeps } from "../../usecases/ports.js";
 import { PollingLoop, atMostEvery } from "../polling-loop.js";
 import { DEFAULT_STREAM_MAX_AGE_DAYS, idRetentionMs } from "../retention.js";
@@ -44,8 +44,8 @@ export class JobRunner {
       logger,
       pollMs: options.pollMs,
       maxBackoffMs: options.maxBackoffMs ?? 30_000,
-      pass: async () => {
-        const counts = await this.runOnce();
+      pass: async (stopped) => {
+        const counts = await this.runOnce(stopped);
         return Math.max(counts.deposits, counts.debits, counts.payouts) >= this.batchSize ? "more" : "idle";
       },
       afterPass: () => this.purgeIfDue(),
@@ -53,15 +53,15 @@ export class JobRunner {
   }
 
   /** One pass of every job. */
-  runOnce(): Promise<JobCounts> {
-    return runDueWork(this.options.deps, this.batchSize);
+  runOnce(stopped?: Stopped): Promise<JobCounts> {
+    return runDueWork(this.options.deps, this.batchSize, stopped);
   }
 
   start(): void {
     this.loop.start();
   }
 
-  /** Stops the loop and waits for the pass in progress. */
+  /** Stops the loop and waits for the row in hand; the others that were claimed come due again when their lease ends. */
   stop(): Promise<void> {
     return this.loop.stop();
   }

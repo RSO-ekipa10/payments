@@ -276,12 +276,12 @@ async function main(): Promise<void> {
       },
       stopRelay: () => relay.stop(),
       stopJobs: async () => {
-        await jobs.stop();
+        // The consumers too, so that what they hold goes back to the broker even when a job takes long.
+        await Promise.all([jobs.stop(), consumer?.stop()]);
         // Only now: the job may have been in the middle of a debit.
         closeTrading();
         runtimeConfig.stop();
         await flags.stop();
-        await consumer?.stop();
       },
       closeEvents: async () => {
         await nats?.close();
