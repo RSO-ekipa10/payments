@@ -129,6 +129,26 @@ describe("deposits", () => {
     await expect(store.tenantTransaction(TENANT_A, (r) => r.deposits.get(id(3)))).resolves.toMatchObject({ status: "succeeded", providerSessionId: "cs_3", completedAt: minutes(2) });
   });
 
+  it("are counted one request after the other, so that many at once cannot pass a limit together", async () => {
+    const tenant = "018f3c1e-7a00-7000-8000-0000000000ee";
+    await store.transaction((r) => r.tenants.provision(tenant, NOW));
+    const counts = await Promise.all(
+      Array.from({ length: 8 }, (_, n) =>
+        store.tenantTransaction(tenant, async (r) => {
+          const open = await r.deposits.countOpen(n % 2 === 0 ? "even" : "odd");
+          await r.deposits.insert(deposit(700 + n, { tenantId: tenant, userId: n % 2 === 0 ? "even" : "odd" }));
+          return open;
+        }),
+      ),
+    );
+    expect(counts.map((open) => open.tenant).sort()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    await store.tenantTransaction(tenant, async (r) => {
+      const first = await r.deposits.get(id(700), { forUpdate: true });
+      await r.deposits.save(succeedDeposit(attachCheckoutSession(first!, { id: "cs_700", url: "https://provider.example/checkout/cs_700" }, NOW), NOW));
+      expect(await r.deposits.countOpen("even")).toEqual({ user: 3, tenant: 7 });
+    });
+  });
+
   it("keep tenants apart: the same id and key exist once in each tenant's schema", async () => {
     await store.tenantTransaction(TENANT_B, async (r) => {
       expect(await r.deposits.get(id(1))).toBeNull();

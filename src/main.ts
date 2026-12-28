@@ -172,6 +172,7 @@ async function main(): Promise<void> {
     counters,
     traces: keptTraces,
     checkout: config.checkout,
+    openDeposits: config.openDeposits,
   };
   const useCases = createUseCases(deps);
 

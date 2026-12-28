@@ -35,6 +35,9 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - `POST /v1/deposits` answers `201`, or `503` `provider_unavailable` with `Retry-After` while the provider cannot be
   reached or has too many of our calls: the deposit then waits, and the same key finishes it. The payment page sends the
   buyer back to `DEPOSIT_SUCCESS_URL` or `DEPOSIT_CANCEL_URL`, settings that no request can change.
+- It answers `409` `too_many_open_deposits`, and stores nothing, while the user has 5 deposits that are not paid yet, or
+  the organization 200. Each keeps a session open at the provider, which has room for a certain number of them; without
+  the limit one user could take them all, and nobody could pay in any more.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
   answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
@@ -269,6 +272,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `DATABASE_STATEMENT_TIMEOUT_MS` | no | The longest one statement may take, waits for a row lock included (5000; 100 to 60000). A transaction that stands still is ended after twice as long, at least 10 s. The migrations at start have none, except that a file waits no longer than 2 s for a table; a new tenant's schema waits for them for up to 50 s |
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
 | `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | no | How many of those may belong to one organization; one more is answered `429` (half of them; 1 to `MAX_REQUESTS_IN_FLIGHT`) |
+| `MAX_OPEN_DEPOSITS_PER_USER`, `MAX_OPEN_DEPOSITS_PER_TENANT` | no | How many deposits of one user and of one organization may wait for their payment at the same time (5 and 200; 1 to 1000 and 1 to 10000) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |

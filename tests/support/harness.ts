@@ -116,7 +116,7 @@ export function createCore() {
   const settings = new TestSettings();
   const flags = new TestFlags();
   const counters = new RecordingCounters();
-  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, traces: keptTraces, checkout: CHECKOUT };
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, traces: keptTraces, checkout: CHECKOUT, openDeposits: { perUser: 5, perTenant: 200 } };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
   return { store, clock, ids, logger, provider, trading, settings, flags, counters, deps, publisher };

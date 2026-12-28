@@ -67,6 +67,15 @@ describe("POST /v1/deposits", () => {
     expect(responseErrors("/v1/deposits", "post", 422, other.body)).toEqual([]);
   });
 
+  it("answers a sixth unpaid deposit of a user with 409 too_many_open_deposits", async () => {
+    for (let n = 1; n <= 5; n += 1) expect((await post("/v1/deposits", { key: `open-${n}` })).status).toBe(201);
+    const sixth = await post("/v1/deposits", { key: "open-6" });
+    expect(sixth.status).toBe(409);
+    expect(sixth.headers["content-type"]).toContain(PROBLEM);
+    expect(sixth.body).toMatchObject({ code: "too_many_open_deposits", type: "urn:chance:problem:too-many-open-deposits" });
+    expect(responseErrors("/v1/deposits", "post", 409, sixth.body)).toEqual([]);
+  });
+
   it("lets a tenant admin deposit too", async () => {
     expect((await post("/v1/deposits", { token: { ...trader, roles: ["tenant-admin"] } })).status).toBe(201);
   });

@@ -94,6 +94,11 @@ export interface DepositRepository {
    * transaction holds are skipped, so two instances never look at the same deposit.
    */
   claimDue(now: Date, limit: number): Promise<Deposit[]>;
+  /**
+   * How many deposits are pending, the user's own and the whole tenant's. Until the transaction ends nobody else of the
+   * tenant gets an answer, so requests at the same moment cannot all count the same number and pass the limit together.
+   */
+  countOpen(userId: string): Promise<{ user: number; tenant: number }>;
 }
 
 export interface WithdrawalRepository {
@@ -325,6 +330,12 @@ export interface CheckoutUrls {
   cancelUrl: string;
 }
 
+/** How many deposits may be pending at once: each keeps a session open at the provider, which has room for so many only. */
+export interface OpenDepositLimits {
+  perUser: number;
+  perTenant: number;
+}
+
 /** What the money use cases and the background jobs need on top. */
 export interface PaymentsDeps extends UseCaseDeps {
   provider: PaymentProvider;
@@ -332,4 +343,5 @@ export interface PaymentsDeps extends UseCaseDeps {
   settings: RuntimeSettings;
   flags: FeatureFlags;
   checkout: CheckoutUrls;
+  openDeposits: OpenDepositLimits;
 }
