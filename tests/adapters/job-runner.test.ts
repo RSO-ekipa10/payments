@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { JobRunner } from "../../src/adapters/jobs/job-runner.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
+import { requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { eventually } from "../support/eventually.js";
 import { tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -44,6 +45,24 @@ describe("JobRunner", () => {
     expect(await runner.purgeIfDue()).toBe(0);
     expect(saga.inbox().map((row) => row.id)).toEqual(["recent"]);
     expect(saga.providerEvents().map((row) => row.id)).toEqual(["recent"]);
+  });
+
+  it("looks for refunds that never came once a day", async () => {
+    const saga = await setupSaga();
+    const { withdrawal } = await requestWithdrawal(saga.deps, tenantCaller(), { idempotencyKey: "k", amount: 100 });
+    saga.settings.payoutsFail = true;
+    const runner = new JobRunner({ deps: saga.deps, pollMs: 1 });
+    const calls = () => saga.logger.lines.filter((line) => line.message?.startsWith("A failed withdrawal was never refunded"));
+
+    await runner.runOnce();
+    saga.clock.advanceMs(2 * 3_600_000);
+    runner.start();
+    await eventually(() => calls().length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls()).toEqual([expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true, withdrawalId: withdrawal.id }) })]);
+    saga.clock.advanceMs(DAY);
+    await eventually(() => calls().length === 2);
+    await runner.stop();
   });
 
   it("keeps the ids for the default stream's age and a day more, unless told otherwise", async () => {

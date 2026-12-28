@@ -10,9 +10,8 @@ info:
       days (`STREAM_MAX_AGE_DAYS`, equal in every service, so a consumer started later still finds older events), a
       duplicate window of 2 minutes. The NATS header `Nats-Msg-Id` carries the event `id`.
     - A published message's subject is `chance.payments.<Event>.<tenantId>`.
-    - Consumed: `TenantCreated` (stream `TENANTS`, from tenants) and `WithdrawalRefunded` (stream `TRADING`, **a
-      proposal** to the owner of trading and not agreed yet: payments starts and keeps running while there is no
-      stream `TRADING`, and retries until there is one).
+    - Consumed: `TenantCreated` (stream `TENANTS`, from tenants) and `WithdrawalRefunded` (stream `TRADING`, from trading).
+      payments starts and keeps running while one of the streams is missing, and retries until it is there.
     - At-least-once delivery, in order within a tenant: consumers drop duplicates by the event `id`, take the tenant
       from `tenantid` and ignore fields they do not know.
     - **Amounts.** `amount` is credits, which are EUR cents: one positive integer from 1 to 1 000 000.

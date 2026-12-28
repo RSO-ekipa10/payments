@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Deposit } from "../../src/domain/deposit.js";
+import { markRefunded } from "../../src/domain/withdrawal.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
-import { DEBIT_ALERT_ATTEMPTS, DEPOSIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
+import { DEBIT_ALERT_ATTEMPTS, DEPOSIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, REFUND_ALERT_MS, checkDeposits, reportMissingRefunds, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -605,6 +606,38 @@ describe("sendPayouts", () => {
 
     expect((await Promise.all([sendPayouts(saga.deps, BATCH), sendPayouts(saga.deps, BATCH)])).sort()).toEqual([0, 1]);
     expect(saga.provider.calls).toEqual(["createPayout"]);
+  });
+});
+
+describe("reportMissingRefunds", () => {
+  it("calls a person for a failed withdrawal that nobody refunded within an hour, and for no other", async () => {
+    const saga = await setupSaga();
+    const { id } = await debitedWithdrawal(saga);
+    saga.settings.payoutsFail = true;
+    await sendPayouts(saga.deps, BATCH);
+    saga.settings.payoutsFail = false;
+    await debitedWithdrawal(saga);
+    saga.clock.advanceMs(REFUND_ALERT_MS);
+    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(0);
+
+    saga.clock.advanceMs(1);
+    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(1);
+    expect(errorLines(saga).map((line) => line.fields)).toEqual([expect.objectContaining({ needsPerson: true, tenantId: TENANT_A, withdrawalId: id })]);
+
+    await saga.store.tenantTransaction(TENANT_A, async (repos) => repos.withdrawals.save(markRefunded((await repos.withdrawals.get(id))!, saga.clock.now())));
+    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(0);
+  });
+
+  it("goes on with the other tenants when one cannot be read", async () => {
+    const saga = await setupSaga();
+    await debitedWithdrawal(saga);
+    saga.settings.payoutsFail = true;
+    await sendPayouts(saga.deps, BATCH);
+    saga.clock.advanceMs(REFUND_ALERT_MS + 1);
+    const list = saga.store.repositories.tenants.list.bind(saga.store.repositories.tenants);
+    saga.store.repositories.tenants.list = async () => ["018f3c1e-7a00-7000-8000-0000000000cc", ...(await list())];
+
+    expect(await reportMissingRefunds(saga.deps, BATCH)).toBe(1);
   });
 });
 

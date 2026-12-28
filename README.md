@@ -98,8 +98,10 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   after 5 s, then twice as long each time up to 5 minutes, always with the same Idempotency-Key. The user has no error,
   only a later payout.
 - A payout whose create may have reached the provider is never given up, only retried, with an error line after many
-  tries: failing it could pay the user twice. A payout the provider no longer knows counts as
-  lost and fails; only the provider's own `payout_not_found` says so, not any `404` on the way there.
+  tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails; only the
+  provider's own `payout_not_found` says so, not any `404` on the way there.
+- Once a day it logs every withdrawal that failed over an hour ago and was not refunded, for a person (`needsPerson`): an
+  event that is lost between here and trading would otherwise cost the user the credits without a trace.
 
 Every job claims its rows under a short lease (`FOR UPDATE SKIP LOCKED`), calls out with no transaction open, and
 stores the result only if nothing else got there first, so replicas never act twice.

@@ -122,6 +122,8 @@ export interface WithdrawalRepository {
   claimDebitDue(now: Date, limit: number): Promise<Withdrawal[]>;
   /** Debited withdrawals whose payout step is due, claimed the same way. */
   claimPayoutDue(now: Date, limit: number): Promise<Withdrawal[]>;
+  /** Those that failed before `before` and still wait for trading's refund, the oldest first. */
+  listUnrefunded(before: Date, limit: number): Promise<Withdrawal[]>;
   /** Like the deposits' one, the rejected ones included. */
   countSince(userId: string, after: Date): Promise<MadeSince>;
 }

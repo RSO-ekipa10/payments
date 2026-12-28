@@ -54,8 +54,7 @@ export const tenantCreatedHandler = (deps: UseCaseDeps): ConsumedEventHandler =>
   });
 
 /**
- * WithdrawalRefunded (a proposal to trading's owner): trading gave a failed withdrawal's credits back, and the saga
- * ends. An event that fits no failed withdrawal (unknown, another user or amount, another state) is logged and
+ * WithdrawalRefunded: trading gave a failed withdrawal's credits back, and the saga ends. An event that fits no failed withdrawal (unknown, another user or amount, another state) is logged and
  * dropped: waiting cannot make it fit. A tenant without its schema yet gets the event again (TenantNotReady).
  */
 export const withdrawalRefundedHandler = (deps: UseCaseDeps): ConsumedEventHandler =>

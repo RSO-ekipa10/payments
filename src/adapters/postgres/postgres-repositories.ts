@@ -222,5 +222,12 @@ export function withdrawalRepository(db: Queryable, tenantId: string): Withdrawa
   const { select, many, countSince, rows } = rowsOf(db, WITHDRAWALS, tenantId, WITHDRAWAL_CHANGES);
   const due = (status: "requested" | "debited", column: "next_debit_at" | "next_payout_at") => (now: Date, limit: number) =>
     many(`${select} WHERE status = '${status}' AND ${column} <= $1 ORDER BY ${column}, id LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, limit]);
-  return { ...rows, claimDebitDue: due("requested", "next_debit_at"), claimPayoutDue: due("debited", "next_payout_at"), countSince };
+  return {
+    ...rows,
+    claimDebitDue: due("requested", "next_debit_at"),
+    claimPayoutDue: due("debited", "next_payout_at"),
+    // Read once a day, so it needs no index. Nothing touches a failed one before its refund: updated_at is when it failed.
+    listUnrefunded: (before, limit) => many(`${select} WHERE status = 'failed' AND updated_at < $1 ORDER BY updated_at, id LIMIT $2`, [before, limit]),
+    countSince,
+  };
 }

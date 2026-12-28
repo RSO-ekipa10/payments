@@ -248,6 +248,24 @@ describe("withdrawals", () => {
     });
   });
 
+  it("that failed are found until they are refunded, the oldest first", async () => {
+    const tenant = "018f3c1e-7a00-7000-8000-0000000000f2";
+    await store.transaction((r) => r.tenants.provision(tenant, NOW));
+    const failed = (n: number, at: Date) =>
+      failWithdrawal(markDebited(newWithdrawal({ id: id(n), tenantId: tenant, userId: "u", amount: 10, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now: NOW }), NOW), "declined", at);
+    await store.tenantTransaction(tenant, async (r) => {
+      await r.withdrawals.insert(failed(51, minutes(2)));
+      await r.withdrawals.insert(failed(52, minutes(1)));
+      await r.withdrawals.insert(failed(53, minutes(3)));
+      const refunded = failed(54, minutes(1));
+      await r.withdrawals.insert(refunded);
+      await r.withdrawals.save(markRefunded(refunded, minutes(1)));
+    });
+    const found = (limit: number) => store.tenantTransaction(tenant, async (r) => (await r.withdrawals.listUnrefunded(minutes(3), limit)).map((row) => row.id));
+    expect(await found(10)).toEqual([id(52), id(51)]);
+    expect(await found(1)).toEqual([id(52)]);
+  });
+
   it("are counted since a moment, the rejected ones too", async () => {
     const tenant = "018f3c1e-7a00-7000-8000-0000000000f1";
     await store.transaction((r) => r.tenants.provision(tenant, NOW));
