@@ -616,7 +616,7 @@ describe("the running service while its neighbours fail", () => {
 
   it.each([
     ["MAX_OPEN_DEPOSITS_PER_USER", 409, "too_many_open_deposits"],
-    ["MAX_PER_HOUR_PER_USER", 429, "too_many_deposits"],
+    ["MAX_PER_DAY_PER_USER", 429, "too_many_deposits"],
   ])("keeps to %s as it was set", async (name, status, code) => {
     const provider = await paymentProvider();
     const { deposit } = await start({ ...provider.settings, [name]: "1" });

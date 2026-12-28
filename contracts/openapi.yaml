@@ -66,7 +66,7 @@ paths:
         deposit stays `pending` without a link, the same Idempotency-Key finishes it, and the service creates the
         session on its own once it can. A deposit still without a session after 30 minutes fails with
         `provider_unavailable`. A user may have 5 pending deposits and an organization 200; one more is a `409`
-        `too_many_open_deposits` and leaves the Idempotency-Key unused. In an hour a user may start 30 and an
+        `too_many_open_deposits` and leaves the Idempotency-Key unused. In 24 hours a user may start 50 and an
         organization 500, however they end; one more is a `429` `too_many_deposits`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -145,12 +145,12 @@ paths:
           $ref: '#/components/responses/IdempotencyKeyReused'
         '429':
           description: |
-            The user or the organization has made too many deposits in the last hour (code `too_many_deposits`), or the
+            The user or the organization has made too many deposits in the last 24 hours (code `too_many_deposits`), or the
             organization has its share of the requests in progress already (code `tenant_busy`). Nothing happened and the
             Idempotency-Key is unused.
           headers:
             Retry-After:
-              description: Seconds until the oldest deposit of the hour stops counting, or until a place may be free
+              description: Seconds until the oldest deposit of the day stops counting, or until a place may be free
               schema:
                 type: integer
           content:
@@ -163,7 +163,7 @@ paths:
                     type: urn:chance:problem:too-many-deposits
                     title: Too Many Requests
                     status: 429
-                    detail: The user has made too many deposits in the last hour; try again later
+                    detail: The user has made too many deposits in the last 24 hours; try again later
                     instance: /v1/deposits
                     code: too_many_deposits
                 tenant_busy:
@@ -377,12 +377,12 @@ paths:
           $ref: '#/components/responses/IdempotencyKeyReused'
         '429':
           description: |
-            The user or the organization has made too many withdrawals in the last hour (code `too_many_withdrawals`), or the
+            The user or the organization has made too many withdrawals in the last 24 hours (code `too_many_withdrawals`), or the
             organization has its share of the requests in progress already (code `tenant_busy`). Nothing happened and the
             Idempotency-Key is unused.
           headers:
             Retry-After:
-              description: Seconds until the oldest withdrawal of the hour stops counting, or until a place may be free
+              description: Seconds until the oldest withdrawal of the day stops counting, or until a place may be free
               schema:
                 type: integer
           content:
@@ -395,7 +395,7 @@ paths:
                     type: urn:chance:problem:too-many-withdrawals
                     title: Too Many Requests
                     status: 429
-                    detail: The user has made too many withdrawals in the last hour; try again later
+                    detail: The user has made too many withdrawals in the last 24 hours; try again later
                     instance: /v1/withdrawals
                     code: too_many_withdrawals
                 tenant_busy:

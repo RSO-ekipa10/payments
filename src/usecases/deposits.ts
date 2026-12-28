@@ -4,9 +4,9 @@ import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
 import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
 import { IdempotencyKeyReused, NotFound, TooManyOpenDeposits, Unavailable, guardDomain } from "./errors.js";
-import type { TooManyInAnHour } from "./errors.js";
+import type { TooManyInADay } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, DepositOutcome, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, checkIdempotencyKey, eventContext, hourUsedUp, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
+import { addMs, checkIdempotencyKey, dayUsedUp, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 const MINUTE_MS = 60_000;
@@ -34,11 +34,11 @@ async function earlierDeposit(repos: TenantRepositories, caller: TenantCaller, k
 }
 
 /** Null while the user and the organization may start one more deposit. */
-async function noRoomFor(deps: PaymentsDeps, repos: TenantRepositories, userId: string): Promise<TooManyOpenDeposits | TooManyInAnHour | null> {
+async function noRoomFor(deps: PaymentsDeps, repos: TenantRepositories, userId: string): Promise<TooManyOpenDeposits | TooManyInADay | null> {
   const pending = await repos.deposits.countOpen(userId);
   if (pending.user >= deps.openDeposits.perUser) return new TooManyOpenDeposits("user");
   if (pending.tenant >= deps.openDeposits.perTenant) return new TooManyOpenDeposits("organization");
-  return hourUsedUp(deps, repos.deposits, "deposits", userId);
+  return dayUsedUp(deps, repos.deposits, "deposits", userId);
 }
 
 /**

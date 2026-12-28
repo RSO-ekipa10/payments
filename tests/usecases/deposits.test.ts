@@ -186,35 +186,35 @@ describe("createDeposit", () => {
     await expect(deposit(4, TENANT_B)).resolves.toMatchObject({ created: true });
   });
 
-  it("lets a user make thirty deposits in an hour, declined ones too: the provider keeps them all for so long", async () => {
+  it("lets a user make fifty deposits in a day, declined ones too", async () => {
     const { deps, provider, clock, deposits } = await setupSaga();
     const deposit = (key: string, userId = "user-1", tenantId = TENANT_A) => createDeposit(deps, tenantCaller(userId, tenantId), { idempotencyKey: key, amount: 100 });
-    for (let n = 1; n <= 30; n += 1) {
+    for (let n = 1; n <= 50; n += 1) {
       const { deposit: made } = await deposit(`k${n}`);
       provider.decline(made.providerSessionId!);
       clock.advanceMs(60_000);
       await checkDeposits(deps, 1);
     }
-    expect(deposits().map(({ status }) => status)).toEqual(Array.from({ length: 30 }, () => "failed"));
+    expect(deposits().map(({ status }) => status)).toEqual(Array.from({ length: 50 }, () => "failed"));
 
-    await expect(deposit("k31")).rejects.toMatchObject({ kind: "too_many", code: "too_many_deposits", message: expect.stringContaining("The user has"), retryAfterSeconds: 30 * 60 });
-    expect(deposits()).toHaveLength(30);
-    expect(provider.sessions()).toHaveLength(30);
-    await expect(deposit("k30")).resolves.toMatchObject({ created: false });
-    await expect(deposit("k31", "user-2")).resolves.toMatchObject({ created: true });
-    await expect(deposit("k31", "user-1", TENANT_B)).resolves.toMatchObject({ created: true });
+    await expect(deposit("k51")).rejects.toMatchObject({ kind: "too_many", code: "too_many_deposits", message: expect.stringContaining("The user has"), retryAfterSeconds: (24 * 60 - 50) * 60 });
+    expect(deposits()).toHaveLength(50);
+    expect(provider.sessions()).toHaveLength(50);
+    await expect(deposit("k50")).resolves.toMatchObject({ created: false });
+    await expect(deposit("k51", "user-2")).resolves.toMatchObject({ created: true });
+    await expect(deposit("k51", "user-1", TENANT_B)).resolves.toMatchObject({ created: true });
 
-    clock.advanceMs(30 * 60_000);
-    await expect(deposit("k31")).resolves.toMatchObject({ created: true });
+    clock.advanceMs((24 * 60 - 50) * 60_000);
+    await expect(deposit("k51")).resolves.toMatchObject({ created: true });
   });
 
-  it("limits the deposits of a whole organization in an hour too", async () => {
+  it("limits the deposits of a whole organization in a day too", async () => {
     const saga = await setupSaga();
-    const deps = { ...saga.deps, perHour: { perUser: 30, perTenant: 3 } };
+    const deps = { ...saga.deps, perDay: { perUser: 30, perTenant: 3 } };
     const deposit = (n: number, tenantId = TENANT_A) => createDeposit(deps, tenantCaller(`user-${n}`, tenantId), { idempotencyKey: "k", amount: 100 });
     for (let n = 1; n <= 3; n += 1) await deposit(n);
 
-    await expect(deposit(4)).rejects.toMatchObject({ code: "too_many_deposits", message: expect.stringContaining("The organization has"), retryAfterSeconds: 3600 });
+    await expect(deposit(4)).rejects.toMatchObject({ code: "too_many_deposits", message: expect.stringContaining("The organization has"), retryAfterSeconds: 86_400 });
     await expect(deposit(4, TENANT_B)).resolves.toMatchObject({ created: true });
   });
 

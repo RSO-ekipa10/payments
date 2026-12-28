@@ -5,7 +5,7 @@ import { failWithdrawal, markDebited, markPaidOut, newWithdrawal, recordDebitAtt
 import type { Withdrawal, WithdrawalFailureReason } from "../domain/withdrawal.js";
 import { IdempotencyKeyReused, InsufficientCredits, NotFound, TradingUnavailable, Unavailable, guardDomain } from "./errors.js";
 import type { Caller, DebitOutcome, PaymentsDeps, PayoutStatus, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, backoffMs, checkIdempotencyKey, eventContext, hourUsedUp, inCorrelationOf, outboxMessage, refusePaused, requestHash } from "./support.js";
+import { addMs, backoffMs, checkIdempotencyKey, dayUsedUp, eventContext, inCorrelationOf, outboxMessage, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 /** The debit job leaves a fresh withdrawal alone this long: the request that stored it is still asking trading. */
@@ -90,7 +90,7 @@ export async function requestWithdrawal(deps: PaymentsDeps, caller: TenantCaller
     const earlier = await earlierWithdrawal(repos, caller, key, hash);
     if (earlier !== null) return { withdrawal: earlier, created: false };
     if (!open) refusePaused(deps, "withdrawals");
-    const refusal = await hourUsedUp(deps, repos.withdrawals, "withdrawals", caller.userId);
+    const refusal = await dayUsedUp(deps, repos.withdrawals, "withdrawals", caller.userId);
     if (refusal !== null) {
       // As for a deposit: the first request with this key may have come through while this one waited.
       const first = await earlierWithdrawal(repos, caller, key, hash);

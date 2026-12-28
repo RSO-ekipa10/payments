@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { natsSubject } from "../domain/events.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { Paused, PaymentProviderRejected, PaymentProviderUnavailable, TooManyInAnHour, Unavailable, ValidationFailed } from "./errors.js";
+import { Paused, PaymentProviderRejected, PaymentProviderUnavailable, TooManyInADay, Unavailable, ValidationFailed } from "./errors.js";
 import type { FlagName } from "./flags.js";
 import type { Caller, Clock, IdGenerator, Logger, MadeSince, MoneyCounters, OutboxMessage, UserAndTenantLimits } from "./ports.js";
 
@@ -36,25 +36,25 @@ export const backoffMs = (attempts: number, baseMs: number, maxMs: number): numb
 
 export const addMs = (date: Date, ms: number): Date => new Date(date.getTime() + ms);
 
-const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * 3_600_000;
 
 /**
- * Null while the user and the organization may make one more in this hour, the refusal otherwise. The provider keeps
- * each for at least an hour, ended or not, so whoever starts and declines again and again would fill it although nothing
- * is open.
+ * Null while the user and the organization may make one more in this day, the refusal otherwise. Those that ended count
+ * too, the rejected as well: each stays a row here, most of them an event that the broker keeps for 30 days, and the
+ * stream has room for a certain number. A limit per hour did not hold: one organization could fill it within its limit.
  */
-export async function hourUsedUp(
-  deps: { clock: Clock; perHour: UserAndTenantLimits },
+export async function dayUsedUp(
+  deps: { clock: Clock; perDay: UserAndTenantLimits },
   rows: { countSince(userId: string, after: Date): Promise<MadeSince> },
   what: "deposits" | "withdrawals",
   userId: string,
-): Promise<TooManyInAnHour | null> {
+): Promise<TooManyInADay | null> {
   const now = deps.clock.now();
-  const made = await rows.countSince(userId, addMs(now, -HOUR_MS));
+  const made = await rows.countSince(userId, addMs(now, -DAY_MS));
   const refusal = (whose: "user" | "organization", oldest: Date | null) =>
-    new TooManyInAnHour(what, whose, Math.max(1, Math.ceil((addMs(oldest ?? now, HOUR_MS).getTime() - now.getTime()) / 1000)));
-  if (made.user >= deps.perHour.perUser) return refusal("user", made.oldestOfUser);
-  if (made.tenant >= deps.perHour.perTenant) return refusal("organization", made.oldestOfTenant);
+    new TooManyInADay(what, whose, Math.max(1, Math.ceil((addMs(oldest ?? now, DAY_MS).getTime() - now.getTime()) / 1000)));
+  if (made.user >= deps.perDay.perUser) return refusal("user", made.oldestOfUser);
+  if (made.tenant >= deps.perDay.perTenant) return refusal("organization", made.oldestOfTenant);
   return null;
 }
 

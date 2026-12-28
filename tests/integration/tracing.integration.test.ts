@@ -66,7 +66,7 @@ describe("the database work of a request", () => {
     await inSpan("request", {}, () => createDeposit(depsOver(), tenantCaller("private-user"), { idempotencyKey: "private-key", amount: 987_654 }));
     await tracing.stop();
 
-    // The request counts the open deposits and those of the last hour under a lock and stores the new one, and later the
+    // The request counts the open deposits and those of the last day under a lock and stores the new one, and later the
     // session the provider made for it.
     expect(names()).toEqual([...inTenant("SELECT deposits", "SELECT pg_advisory_xact_lock", "SELECT deposits", "SELECT deposits", "INSERT deposits"), ...inTenant("SELECT deposits", "UPDATE deposits"), "request"]);
     const spans = traces.spans();

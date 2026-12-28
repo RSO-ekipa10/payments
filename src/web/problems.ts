@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { InsufficientCredits, Paused, TooManyInAnHour, TradingUnavailable, Unavailable, UseCaseError } from "../usecases/errors.js";
+import { InsufficientCredits, Paused, TooManyInADay, TradingUnavailable, Unavailable, UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
 // RFC 9457 problem details. Use-case errors become HTTP answers here and nowhere else.
@@ -112,7 +112,7 @@ export function registerProblemHandlers(app: FastifyInstance, isUnavailable: (er
       if (error instanceof Paused) paused.add(request);
       const body = problem(request, STATUS_BY_KIND[error.kind], error.code, error.message, error.fields.length ? [...error.fields] : undefined);
       // A 503 and a 429 tell the caller when to come back.
-      const headers: Record<string, string> = error instanceof Unavailable || error instanceof TooManyInAnHour ? { "retry-after": String(error.retryAfterSeconds) } : {};
+      const headers: Record<string, string> = error instanceof Unavailable || error instanceof TooManyInADay ? { "retry-after": String(error.retryAfterSeconds) } : {};
       // A rejected withdrawal exists: the answer names it and links to it.
       if (error instanceof InsufficientCredits || error instanceof TradingUnavailable) {
         body.withdrawalId = error.withdrawalId;

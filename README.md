@@ -38,10 +38,10 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - It answers `409` `too_many_open_deposits`, and stores nothing, while the user has 5 deposits that are not paid yet, or
   the organization 200. Each keeps a session open at the provider, which has room for a certain number of them; without
   the limit one user could take them all, and nobody could pay in any more.
-- Both `POST`s answer `429` with `Retry-After`, and store nothing, once the user has made 30 deposits (or withdrawals) in
-  the last hour, or the organization 500: `too_many_deposits`, `too_many_withdrawals`. The provider keeps each
-  for at least an hour, ended or not, so starting and declining again and again would fill it although nothing is open. A
-  withdrawal that was rejected does not count, since the provider never heard of it.
+- Both `POST`s answer `429` with `Retry-After`, and store nothing, once the user has made 50 deposits (or withdrawals) in
+  the last 24 hours, or the organization 500: `too_many_deposits`, `too_many_withdrawals`. Those that ended count too,
+  and so do rejected withdrawals: each is a row here and at trading, and most are an event that the stream keeps for 30
+  days. It has room for a certain number, and when it is full nobody's deposit is credited any more.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
   answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
@@ -280,7 +280,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
 | `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | no | How many of those may belong to one organization; one more is answered `429` (half of them; 1 to `MAX_REQUESTS_IN_FLIGHT`) |
 | `MAX_OPEN_DEPOSITS_PER_USER`, `MAX_OPEN_DEPOSITS_PER_TENANT` | no | How many deposits of one user and of one organization may wait for their payment at the same time (5 and 200; 1 to 1000 and 1 to 10000) |
-| `MAX_PER_HOUR_PER_USER`, `MAX_PER_HOUR_PER_TENANT` | no | How many deposits, and as many withdrawals, one user and one organization may make in an hour (30 and 500; 1 to 100000 and 1 to 1000000) |
+| `MAX_PER_DAY_PER_USER`, `MAX_PER_DAY_PER_TENANT` | no | How many deposits, and as many withdrawals, one user and one organization may make in 24 hours (50 and 500; 1 to 100000 and 1 to 1000000) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |

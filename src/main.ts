@@ -173,7 +173,7 @@ async function main(): Promise<void> {
     traces: keptTraces,
     checkout: config.checkout,
     openDeposits: config.openDeposits,
-    perHour: config.perHour,
+    perDay: config.perDay,
   };
   const useCases = createUseCases(deps);
 

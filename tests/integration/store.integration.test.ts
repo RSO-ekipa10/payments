@@ -248,7 +248,7 @@ describe("withdrawals", () => {
     });
   });
 
-  it("are counted by the hour without the rejected ones", async () => {
+  it("are counted since a moment, the rejected ones too", async () => {
     const tenant = "018f3c1e-7a00-7000-8000-0000000000f1";
     await store.transaction((r) => r.tenants.provision(tenant, NOW));
     const made = (n: number) => newWithdrawal({ id: id(n), tenantId: tenant, userId: "u", amount: 10, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now: NOW });
@@ -257,7 +257,7 @@ describe("withdrawals", () => {
       await r.withdrawals.save(rejectWithdrawal(made(42), "insufficient_credits", NOW));
       await r.withdrawals.save(markDebited(made(43), NOW));
     });
-    expect(await store.tenantTransaction(tenant, (r) => r.withdrawals.countSince("u", minutes(-60)))).toEqual({ user: 2, tenant: 2, oldestOfUser: NOW, oldestOfTenant: NOW });
+    expect(await store.tenantTransaction(tenant, (r) => r.withdrawals.countSince("u", minutes(-60)))).toEqual({ user: 3, tenant: 3, oldestOfUser: NOW, oldestOfTenant: NOW });
   });
 
   it("never let two tenants' transactions at once see each other's rows through a pooled connection", async () => {

@@ -104,16 +104,16 @@ export class TooManyOpenDeposits extends Conflict {
 }
 
 /**
- * As many as an hour allows, of the user or of the whole organization. Nothing is stored and the key stays unused; the
- * web layer answers 429 with Retry-After, the time until the oldest one is an hour old.
+ * As many as a day allows, of the user or of the whole organization. Nothing is stored and the key stays unused; the web
+ * layer answers 429 with Retry-After, the time until the oldest one is a day old.
  */
-export class TooManyInAnHour extends UseCaseError {
+export class TooManyInADay extends UseCaseError {
   constructor(
     what: "deposits" | "withdrawals",
     whose: "user" | "organization",
     readonly retryAfterSeconds: number,
   ) {
-    super("too_many", `too_many_${what}`, `The ${whose} has made too many ${what} in the last hour; try again later`);
+    super("too_many", `too_many_${what}`, `The ${whose} has made too many ${what} in the last 24 hours; try again later`);
   }
 }
 

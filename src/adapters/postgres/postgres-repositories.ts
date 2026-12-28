@@ -168,12 +168,12 @@ function rowsOf<T extends Deposit | Withdrawal>(db: Queryable, table: Table<T>, 
     select,
     many,
     countAlone,
-    countSince: async (userId: string, after: Date, which = "true"): Promise<MadeSince> => {
+    countSince: async (userId: string, after: Date): Promise<MadeSince> => {
       await countAlone();
       const { rows } = await db.query<MadeSince>(
         `SELECT count(*) FILTER (WHERE user_id = $1)::int AS "user", count(*)::int AS tenant,
                 min(created_at) FILTER (WHERE user_id = $1) AS "oldestOfUser", min(created_at) AS "oldestOfTenant"
-           FROM ${table.name} WHERE created_at > $2 AND ${which}`,
+           FROM ${table.name} WHERE created_at > $2`,
         [userId, after],
       );
       return rows[0] ?? { user: 0, tenant: 0, oldestOfUser: null, oldestOfTenant: null };
@@ -213,7 +213,7 @@ export function depositRepository(db: Queryable, tenantId: string): DepositRepos
       );
       return counts[0] ?? { user: 0, tenant: 0 };
     },
-    countSince: (userId, after) => countSince(userId, after),
+    countSince,
   };
 }
 
@@ -222,5 +222,5 @@ export function withdrawalRepository(db: Queryable, tenantId: string): Withdrawa
   const { select, many, countSince, rows } = rowsOf(db, WITHDRAWALS, tenantId, WITHDRAWAL_CHANGES);
   const due = (status: "requested" | "debited", column: "next_debit_at" | "next_payout_at") => (now: Date, limit: number) =>
     many(`${select} WHERE status = '${status}' AND ${column} <= $1 ORDER BY ${column}, id LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, limit]);
-  return { ...rows, claimDebitDue: due("requested", "next_debit_at"), claimPayoutDue: due("debited", "next_payout_at"), countSince: (userId, after) => countSince(userId, after, "status <> 'rejected'") };
+  return { ...rows, claimDebitDue: due("requested", "next_debit_at"), claimPayoutDue: due("debited", "next_payout_at"), countSince };
 }

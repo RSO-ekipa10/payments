@@ -122,7 +122,7 @@ export interface WithdrawalRepository {
   claimDebitDue(now: Date, limit: number): Promise<Withdrawal[]>;
   /** Debited withdrawals whose payout step is due, claimed the same way. */
   claimPayoutDue(now: Date, limit: number): Promise<Withdrawal[]>;
-  /** Like the deposits' one, without the rejected ones: they never reach the provider. */
+  /** Like the deposits' one, the rejected ones included. */
   countSince(userId: string, after: Date): Promise<MadeSince>;
 }
 
@@ -357,6 +357,6 @@ export interface PaymentsDeps extends UseCaseDeps {
   checkout: CheckoutUrls;
   /** How many deposits may be pending at once: each keeps a session open at the provider, which has room for so many only. */
   openDeposits: UserAndTenantLimits;
-  /** How many deposits, and as many withdrawals, may be made in an hour: the provider keeps each at least that long, ended or not. */
-  perHour: UserAndTenantLimits;
+  /** How many deposits, and as many withdrawals, may be made in 24 hours, however they end. */
+  perDay: UserAndTenantLimits;
 }
