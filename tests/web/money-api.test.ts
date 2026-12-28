@@ -76,6 +76,21 @@ describe("POST /v1/deposits", () => {
     expect(responseErrors("/v1/deposits", "post", 409, sixth.body)).toEqual([]);
   });
 
+  it.each([
+    ["/v1/deposits", "too_many_deposits", "too-many-deposits", 201],
+    ["/v1/withdrawals", "too_many_withdrawals", "too-many-withdrawals", 202],
+  ] as const)("answers one more than an hour allows on %s with 429 %s and the wait", async (url, code, type, made) => {
+    await h.app.close();
+    h = await createHarness({ perHour: { perUser: 2, perTenant: 500 } });
+    for (const key of ["one", "two"]) expect((await post(url, { key })).status).toBe(made);
+    const third = await post(url, { key: "three" });
+    expect(third.status).toBe(429);
+    expect(third.headers["content-type"]).toContain(PROBLEM);
+    expect(third.headers["retry-after"]).toBe("3600");
+    expect(third.body).toMatchObject({ code, type: `urn:chance:problem:${type}` });
+    expect(responseErrors(url, "post", 429, third.body)).toEqual([]);
+  });
+
   it("lets a tenant admin deposit too", async () => {
     expect((await post("/v1/deposits", { token: { ...trader, roles: ["tenant-admin"] } })).status).toBe(201);
   });

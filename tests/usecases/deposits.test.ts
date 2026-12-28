@@ -3,6 +3,7 @@ import { failDeposit } from "../../src/domain/deposit.js";
 import { attachSession, createDeposit, getDeposit, reconcileDelayMs } from "../../src/usecases/deposits.js";
 import { IdempotencyKeyReused, NotFound, PaymentProviderRejected, PaymentProviderUnavailable, TenantNotReady, ValidationFailed } from "../../src/usecases/errors.js";
 import { checkDeposits } from "../../src/usecases/jobs.js";
+import type { TenantRepositories } from "../../src/usecases/ports.js";
 import { CHECKOUT, TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
 
@@ -183,6 +184,58 @@ describe("createDeposit", () => {
 
     await expect(deposit(4)).rejects.toMatchObject({ code: "too_many_open_deposits", message: expect.stringContaining("The organization has") });
     await expect(deposit(4, TENANT_B)).resolves.toMatchObject({ created: true });
+  });
+
+  it("lets a user make thirty deposits in an hour, declined ones too: the provider keeps them all for so long", async () => {
+    const { deps, provider, clock, deposits } = await setupSaga();
+    const deposit = (key: string, userId = "user-1", tenantId = TENANT_A) => createDeposit(deps, tenantCaller(userId, tenantId), { idempotencyKey: key, amount: 100 });
+    for (let n = 1; n <= 30; n += 1) {
+      const { deposit: made } = await deposit(`k${n}`);
+      provider.decline(made.providerSessionId!);
+      clock.advanceMs(60_000);
+      await checkDeposits(deps, 1);
+    }
+    expect(deposits().map(({ status }) => status)).toEqual(Array.from({ length: 30 }, () => "failed"));
+
+    await expect(deposit("k31")).rejects.toMatchObject({ kind: "too_many", code: "too_many_deposits", message: expect.stringContaining("The user has"), retryAfterSeconds: 30 * 60 });
+    expect(deposits()).toHaveLength(30);
+    expect(provider.sessions()).toHaveLength(30);
+    await expect(deposit("k30")).resolves.toMatchObject({ created: false });
+    await expect(deposit("k31", "user-2")).resolves.toMatchObject({ created: true });
+    await expect(deposit("k31", "user-1", TENANT_B)).resolves.toMatchObject({ created: true });
+
+    clock.advanceMs(30 * 60_000);
+    await expect(deposit("k31")).resolves.toMatchObject({ created: true });
+  });
+
+  it("limits the deposits of a whole organization in an hour too", async () => {
+    const saga = await setupSaga();
+    const deps = { ...saga.deps, perHour: { perUser: 30, perTenant: 3 } };
+    const deposit = (n: number, tenantId = TENANT_A) => createDeposit(deps, tenantCaller(`user-${n}`, tenantId), { idempotencyKey: "k", amount: 100 });
+    for (let n = 1; n <= 3; n += 1) await deposit(n);
+
+    await expect(deposit(4)).rejects.toMatchObject({ code: "too_many_deposits", message: expect.stringContaining("The organization has"), retryAfterSeconds: 3600 });
+    await expect(deposit(4, TENANT_B)).resolves.toMatchObject({ created: true });
+  });
+
+  it("answers a repeat with its deposit when the first request took the last place while the repeat waited", async () => {
+    const saga = await setupSaga();
+    const { store } = saga.deps;
+    const first = await createDeposit({ ...saga.deps, openDeposits: { perUser: 1, perTenant: 1 } }, tenantCaller(), { idempotencyKey: "twice", amount: 100 });
+    // The repeat looked for its key before the first request committed.
+    const late: typeof store = Object.assign(Object.create(store) as typeof store, {
+      tenantTransaction: <T>(tenantId: string, work: (repos: TenantRepositories) => Promise<T>) =>
+        store.tenantTransaction(tenantId, (repos) => {
+          let looks = 0;
+          const find = (userId: string, key: string) => ((looks += 1) === 1 ? Promise.resolve(null) : repos.deposits.findByIdempotencyKey(userId, key));
+          return work({ ...repos, deposits: { ...repos.deposits, findByIdempotencyKey: find } });
+        }),
+    });
+    const deps = { ...saga.deps, store: late, openDeposits: { perUser: 1, perTenant: 1 } };
+
+    await expect(createDeposit(deps, tenantCaller(), { idempotencyKey: "twice", amount: 100 })).resolves.toMatchObject({ created: false, deposit: { id: first.deposit.id } });
+    await expect(createDeposit(deps, tenantCaller(), { idempotencyKey: "twice", amount: 101 })).rejects.toMatchObject({ code: "idempotency_key_reused" });
+    await expect(createDeposit(deps, tenantCaller(), { idempotencyKey: "another", amount: 100 })).rejects.toMatchObject({ code: "too_many_open_deposits" });
   });
 
   it("answers tenant_not_ready for a tenant whose schema is not there yet", async () => {

@@ -60,9 +60,12 @@ env:
   MAX_REQUESTS_IN_FLIGHT: "100"
   MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "50"
   MAX_EVENT_LOOP_DELAY_MS: "500"
-  # Deposits nobody has paid yet. Each keeps one of the provider's 10000 sessions for up to 30 minutes.
+  # Deposits nobody has paid yet, and all deposits (and as many withdrawals) made in the last hour, however they ended:
+  # the provider has room for 10000 sessions and as many payouts, and keeps each for at least an hour.
   MAX_OPEN_DEPOSITS_PER_USER: "5"
   MAX_OPEN_DEPOSITS_PER_TENANT: "200"
+  MAX_PER_HOUR_PER_USER: "30"
+  MAX_PER_HOUR_PER_TENANT: "500"
   PROVIDER_BASE_URL: http://payment-provider:8080
   # Trading's debit over gRPC, or over REST on trading's internal port with TRADING_DEBIT_TRANSPORT: rest. The gRPC name is
   # a headless Service: it stands for every ready Pod of trading, and the client uses them in turn. Through the Service

@@ -37,8 +37,11 @@ describe("contracts/openapi.yaml", () => {
 
   it("knows the 429 of a busy organization wherever a bearer token names one, so not on the webhook", () => {
     for (const { route, operation } of operations) {
-      const expected = operation.security?.length === 0 ? undefined : { $ref: "#/components/responses/TooManyRequests" };
-      expect(operation.responses["429"], route).toEqual(expected);
+      const answer = operation.responses["429"] as { content?: Record<string, { examples?: object }> } | undefined;
+      const own = Object.keys(answer?.content?.["application/problem+json"]?.examples ?? {});
+      if (operation.security?.length === 0) expect(answer, route).toBeUndefined();
+      else if (route.startsWith("POST ")) expect(own, route).toEqual([route.replace("POST /v1/", "too_many_"), "tenant_busy"]);
+      else expect(answer, route).toEqual({ $ref: "#/components/responses/TooManyRequests" });
     }
   });
 

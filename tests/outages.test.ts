@@ -614,6 +614,16 @@ describe("the running service while its neighbours fail", () => {
     await vi.waitFor(() => expect(wire.open).toBe(0), PATIENT);
   });
 
+  it.each([
+    ["MAX_OPEN_DEPOSITS_PER_USER", 409, "too_many_open_deposits"],
+    ["MAX_PER_HOUR_PER_USER", 429, "too_many_deposits"],
+  ])("keeps to %s as it was set", async (name, status, code) => {
+    const provider = await paymentProvider();
+    const { deposit } = await start({ ...provider.settings, [name]: "1" });
+    expect(await deposit("first")).toMatchObject({ status: "pending" });
+    expect(await deposit("second")).toMatchObject({ status, code });
+  });
+
   it("pauses new deposits when the mounted file switches them off, without a restart, and ends the ones that had begun", async () => {
     const [provider, mounted] = [await paymentProvider(), await mountedFlags(flagsFile())];
     const { deposit, withdraw, webhook, metric } = await start({ ...provider.settings, RUNTIME_CONFIG_DIR: mounted.dir });

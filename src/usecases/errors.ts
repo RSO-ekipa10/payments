@@ -2,7 +2,7 @@ import { DomainError } from "../domain/errors.js";
 import type { FlagName } from "./flags.js";
 
 // Errors of the use cases, free of any transport. Only src/web turns them into HTTP status codes.
-export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unprocessable" | "unavailable";
+export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unprocessable" | "too_many" | "unavailable";
 
 export interface FieldError {
   field: string;
@@ -100,6 +100,20 @@ export class TooManyOpenDeposits extends Conflict {
         ? "The user has too many deposits that are not paid yet: pay or cancel one, or wait until they expire"
         : "The organization has too many deposits that are not paid yet; try again once some are paid or expire",
     );
+  }
+}
+
+/**
+ * As many as an hour allows, of the user or of the whole organization. Nothing is stored and the key stays unused; the
+ * web layer answers 429 with Retry-After, the time until the oldest one is an hour old.
+ */
+export class TooManyInAnHour extends UseCaseError {
+  constructor(
+    what: "deposits" | "withdrawals",
+    whose: "user" | "organization",
+    readonly retryAfterSeconds: number,
+  ) {
+    super("too_many", `too_many_${what}`, `The ${whose} has made too many ${what} in the last hour; try again later`);
   }
 }
 

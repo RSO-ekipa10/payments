@@ -4,8 +4,9 @@ import type { Deposit, DepositFailureReason } from "../domain/deposit.js";
 import { depositFailedEvent, depositSucceededEvent } from "../domain/events.js";
 import { isUuid } from "../domain/ids.js";
 import { IdempotencyKeyReused, NotFound, TooManyOpenDeposits, Unavailable, guardDomain } from "./errors.js";
+import type { TooManyInAnHour } from "./errors.js";
 import type { Caller, CheckoutSessionStatus, DepositOutcome, PaymentsDeps, ProviderCheckoutSession, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { addMs, checkIdempotencyKey, eventContext, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
+import { addMs, checkIdempotencyKey, eventContext, hourUsedUp, inCorrelationOf, outboxMessage, providerUnavailable, refusePaused, requestHash } from "./support.js";
 import type { TenantCaller } from "./support.js";
 
 const MINUTE_MS = 60_000;
@@ -32,6 +33,14 @@ async function earlierDeposit(repos: TenantRepositories, caller: TenantCaller, k
   return earlier;
 }
 
+/** Null while the user and the organization may start one more deposit. */
+async function noRoomFor(deps: PaymentsDeps, repos: TenantRepositories, userId: string): Promise<TooManyOpenDeposits | TooManyInAnHour | null> {
+  const pending = await repos.deposits.countOpen(userId);
+  if (pending.user >= deps.openDeposits.perUser) return new TooManyOpenDeposits("user");
+  if (pending.tenant >= deps.openDeposits.perTenant) return new TooManyOpenDeposits("organization");
+  return hourUsedUp(deps, repos.deposits, "deposits", userId);
+}
+
 /**
  * Starts a deposit in three parts, and no transaction is open while the provider is asked:
  * 1. the pending deposit is stored and committed;
@@ -53,9 +62,13 @@ export async function createDeposit(deps: PaymentsDeps, caller: TenantCaller, in
     const earlier = await earlierDeposit(repos, caller, key, hash);
     if (earlier !== null) return { deposit: earlier, created: false };
     if (!open) refusePaused(deps, "deposits");
-    const pending = await repos.deposits.countOpen(caller.userId);
-    if (pending.user >= deps.openDeposits.perUser) throw new TooManyOpenDeposits("user");
-    if (pending.tenant >= deps.openDeposits.perTenant) throw new TooManyOpenDeposits("organization");
+    const refusal = await noRoomFor(deps, repos, caller.userId);
+    if (refusal !== null) {
+      // While this request waited to count, the first one with its key may have taken the last place.
+      const first = await earlierDeposit(repos, caller, key, hash);
+      if (first === null) throw refusal;
+      return { deposit: first, created: false };
+    }
     const now = deps.clock.now();
     const made = newDeposit({
       id: deps.ids.newId(),

@@ -3,7 +3,7 @@ import type { Deposit } from "../../domain/deposit.js";
 import type { ExchangeRates } from "../../domain/exchange-rates.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
 import { TenantNotReady } from "../../usecases/errors.js";
-import type { DepositRepository, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
+import type { DepositRepository, MadeSince, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
 import { withAfterCommit } from "../after-commit.js";
 import { currentTraceparent } from "../tracing/events.js";
 
@@ -124,6 +124,12 @@ function movementRows<T extends Movement>(rows: () => T[], tenantId: string, kin
       all[index] = { ...entity };
       return Promise.resolve();
     },
+    since: (userId: string, after: Date, which: (row: T) => boolean = () => true): Promise<MadeSince> => {
+      const made = rows().filter((row) => row.createdAt > after && which(row));
+      const own = made.filter((row) => row.userId === userId);
+      const oldest = (some: T[]) => some.reduce<Date | null>((first, { createdAt }) => (first === null || createdAt < first ? createdAt : first), null);
+      return Promise.resolve({ user: own.length, tenant: made.length, oldestOfUser: oldest(own), oldestOfTenant: oldest(made) });
+    },
     /** Rows in `status` whose time is due, by that time then id, at most `limit`. */
     due: (status: T["status"], at: (row: T) => Date | null, now: Date, limit: number): Promise<T[]> => {
       const isDue = (row: T): boolean => {
@@ -137,7 +143,7 @@ function movementRows<T extends Movement>(rows: () => T[], tenantId: string, kin
 }
 
 function depositRepository(tenant: () => TenantRows, tenantId: string): DepositRepository {
-  const { due, insert, ...rows } = movementRows<Deposit>(() => tenant().deposits, tenantId, "deposit");
+  const { due, since, insert, ...rows } = movementRows<Deposit>(() => tenant().deposits, tenantId, "deposit");
   return {
     ...rows,
     insert(deposit) {
@@ -152,15 +158,17 @@ function depositRepository(tenant: () => TenantRows, tenantId: string): DepositR
       const open = tenant().deposits.filter((row) => row.status === "pending");
       return Promise.resolve({ user: open.filter((row) => row.userId === userId).length, tenant: open.length });
     },
+    countSince: (userId, after) => since(userId, after),
   };
 }
 
 function withdrawalRepository(tenant: () => TenantRows, tenantId: string): WithdrawalRepository {
-  const { due, ...rows } = movementRows<Withdrawal>(() => tenant().withdrawals, tenantId, "withdrawal");
+  const { due, since, ...rows } = movementRows<Withdrawal>(() => tenant().withdrawals, tenantId, "withdrawal");
   return {
     ...rows,
     claimDebitDue: (now, limit) => due("requested", (row) => row.nextDebitAt, now, limit),
     claimPayoutDue: (now, limit) => due("debited", (row) => row.nextPayoutAt, now, limit),
+    countSince: (userId, after) => since(userId, after, (row) => row.status !== "rejected"),
   };
 }
 

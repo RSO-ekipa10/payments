@@ -7,12 +7,14 @@ import { runMigrations, tenantSchemaName } from "../../src/adapters/postgres/mig
 import { PURGE_BATCH } from "../../src/adapters/postgres/postgres-repositories.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
-import { attachCheckoutSession, newDeposit, succeedDeposit } from "../../src/domain/deposit.js";
+import { attachCheckoutSession, failDeposit, newDeposit, succeedDeposit } from "../../src/domain/deposit.js";
 import type { Deposit } from "../../src/domain/deposit.js";
-import { attachPayout, failWithdrawal, markDebited, markPayoutRequested, markRefunded, newWithdrawal, recordDebitAttempt } from "../../src/domain/withdrawal.js";
+import { attachPayout, failWithdrawal, markDebited, markPayoutRequested, markRefunded, newWithdrawal, recordDebitAttempt, rejectWithdrawal } from "../../src/domain/withdrawal.js";
+import { createDeposit } from "../../src/usecases/deposits.js";
 import { TenantNotReady } from "../../src/usecases/errors.js";
-import { RecordingLogger, TENANT_A, TENANT_B } from "../support/harness.js";
+import { RecordingLogger, TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { parseSamples } from "../support/metrics.js";
+import { setupSaga } from "../support/saga.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -149,6 +151,42 @@ describe("deposits", () => {
     });
   });
 
+  it("are counted by the hour whatever became of them, and one request after the other", async () => {
+    const tenant = "018f3c1e-7a00-7000-8000-0000000000ef";
+    await store.transaction((r) => r.tenants.provision(tenant, NOW));
+    await store.tenantTransaction(tenant, async (r) => {
+      await r.deposits.insert(deposit(720, { tenantId: tenant, userId: "even", now: minutes(-61) }));
+      await r.deposits.insert(deposit(721, { tenantId: tenant, userId: "odd", now: minutes(-50) }));
+      const ended = attachCheckoutSession(deposit(721, { tenantId: tenant, userId: "odd", now: minutes(-50) }), { id: "cs_721", url: "https://provider.example/checkout/cs_721" }, NOW);
+      await r.deposits.save(failDeposit(ended, "declined", NOW));
+    });
+    const counts = await Promise.all(
+      Array.from({ length: 6 }, (_, n) =>
+        store.tenantTransaction(tenant, async (r) => {
+          const made = await r.deposits.countSince("even", minutes(-60));
+          await r.deposits.insert(deposit(730 + n, { tenantId: tenant, userId: "even" }));
+          return made;
+        }),
+      ),
+    );
+    expect(counts.map((made) => made.user).sort()).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(counts.map((made) => made.tenant).sort()).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(await store.tenantTransaction(tenant, (r) => r.deposits.countSince("even", minutes(-60)))).toEqual({ user: 6, tenant: 7, oldestOfUser: NOW, oldestOfTenant: minutes(-50) });
+    expect(await store.tenantTransaction(tenant, (r) => r.deposits.countSince("nobody", minutes(1)))).toEqual({ user: 0, tenant: 0, oldestOfUser: null, oldestOfTenant: null });
+  });
+
+  it("give a repeat that comes together with its first request the same deposit, also at the last free place", async () => {
+    const tenant = "018f3c1e-7a00-7000-8000-0000000000f0";
+    await store.transaction((r) => r.tenants.provision(tenant, NOW));
+    const saga = await setupSaga();
+    const deps = { ...saga.deps, store, openDeposits: { perUser: 1, perTenant: 200 } };
+    for (let round = 0; round < 10; round += 1) {
+      const caller = tenantCaller(`user-${round}`, tenant);
+      const both = await Promise.all([1, 2].map(() => createDeposit(deps, caller, { idempotencyKey: "both", amount: 100 })));
+      expect(new Set(both.map((result) => result.deposit.id)).size).toBe(1);
+    }
+  });
+
   it("keep tenants apart: the same id and key exist once in each tenant's schema", async () => {
     await store.tenantTransaction(TENANT_B, async (r) => {
       expect(await r.deposits.get(id(1))).toBeNull();
@@ -208,6 +246,18 @@ describe("withdrawals", () => {
       expect((await r.withdrawals.claimDebitDue(minutes(1), 10)).map((row) => row.id)).toContain(id(31));
       expect((await r.withdrawals.claimPayoutDue(minutes(1), 10)).map((row) => row.id)).toEqual([id(32)]);
     });
+  });
+
+  it("are counted by the hour without the rejected ones", async () => {
+    const tenant = "018f3c1e-7a00-7000-8000-0000000000f1";
+    await store.transaction((r) => r.tenants.provision(tenant, NOW));
+    const made = (n: number) => newWithdrawal({ id: id(n), tenantId: tenant, userId: "u", amount: 10, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now: NOW });
+    await store.tenantTransaction(tenant, async (r) => {
+      for (const n of [41, 42, 43]) await r.withdrawals.insert(made(n));
+      await r.withdrawals.save(rejectWithdrawal(made(42), "insufficient_credits", NOW));
+      await r.withdrawals.save(markDebited(made(43), NOW));
+    });
+    expect(await store.tenantTransaction(tenant, (r) => r.withdrawals.countSince("u", minutes(-60)))).toEqual({ user: 2, tenant: 2, oldestOfUser: NOW, oldestOfTenant: NOW });
   });
 
   it("never let two tenants' transactions at once see each other's rows through a pooled connection", async () => {
