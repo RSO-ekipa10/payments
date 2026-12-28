@@ -30,6 +30,8 @@ export const PAYOUT_POLL_MS = 10_000;
 export const PAYOUT_ALERT_ATTEMPTS = 60;
 /** The same for a debit, which is repeated once a minute: a role or a secret that is missing at trading never mends by itself. */
 export const DEBIT_ALERT_ATTEMPTS = 10;
+/** The same for the check of a deposit, about an hour of failures: its user may have paid and waits for the credits. */
+export const DEPOSIT_ALERT_ATTEMPTS = 20;
 /** Waits after a provider failure: 5 s, doubling up to 5 minutes. */
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 300_000;
@@ -154,6 +156,9 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
     if (!isProviderFailure(error)) throw error;
     deps.logger.warn({ err: error, depositId: deposit.id }, "The payment provider failed a deposit check; it is tried again later");
     await onPendingDeposit(deps, deposit, async (repos, current, now) => {
+      if (current.checkAttempts + 1 >= DEPOSIT_ALERT_ATTEMPTS) {
+        deps.logger.error({ needsPerson: true, depositId: current.id, attempts: current.checkAttempts + 1 }, "A deposit check keeps failing; the deposit stays pending although it may be paid: this needs a look");
+      }
       const at = addMs(now, backoffMs(current.checkAttempts, RETRY_BASE_MS, RETRY_MAX_MS));
       await repos.deposits.save(guardDomain(() => recordDepositCheck(current, { at, error: reasonOf(error) }, now)));
     });

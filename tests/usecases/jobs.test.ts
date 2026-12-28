@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Deposit } from "../../src/domain/deposit.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
-import { DEBIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
+import { DEBIT_ALERT_ATTEMPTS, DEPOSIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -268,7 +268,47 @@ describe("a debit that never gets a result", () => {
   });
 });
 
+describe("a deposit check that keeps failing", () => {
+  it("leaves the deposit pending, and calls for a look after many tries: it may be paid", async () => {
+    const saga = await setupSaga();
+    const deposit = await pendingDeposit(saga);
+    saga.provider.pay(deposit.providerSessionId!);
+    const tries = DEPOSIT_ALERT_ATTEMPTS + 1;
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      saga.provider.failNext(new PaymentProviderRejected(401, "unauthorized", "refused"));
+      saga.clock.advanceMs(saga.deposits()[0]!.nextCheckAt!.getTime() - saga.clock.now().getTime());
+      expect(await checkDeposits(saga.deps, BATCH)).toBe(1);
+    }
+
+    expect(saga.deposits()[0]).toMatchObject({ status: "pending", checkAttempts: tries });
+    expect(errorLines(saga).map((line) => line.fields)).toEqual([
+      expect.objectContaining({ needsPerson: true, depositId: deposit.id, attempts: DEPOSIT_ALERT_ATTEMPTS }),
+      expect.objectContaining({ needsPerson: true, depositId: deposit.id, attempts: tries }),
+    ]);
+
+    saga.clock.advanceMs(5 * MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits()[0]).toMatchObject({ status: "succeeded" });
+  });
+});
+
 describe("a shutdown in the middle of a pass", () => {
+  it("claims nothing in the tenants that are left, so another instance can take their rows at once", async () => {
+    const saga = await setupSaga();
+    for (const tenant of [TENANT_A, TENANT_B]) await createDeposit(saga.deps, tenantCaller("user-1", tenant), { idempotencyKey: "k", amount: 100 });
+    saga.clock.advanceMs(MINUTE);
+    let stopped = false;
+    const get = saga.provider.getCheckoutSession.bind(saga.provider);
+    saga.provider.getCheckoutSession = (id) => {
+      stopped = true;
+      return get(id);
+    };
+
+    expect(await checkDeposits(saga.deps, BATCH, () => stopped)).toBe(1);
+    stopped = false;
+    expect(await checkDeposits(saga.deps, BATCH)).toBe(1);
+  });
+
   it("ends after the row in hand, in every tenant and every job", async () => {
     const saga = await setupSaga();
     for (let i = 0; i < 3; i += 1) await debitedWithdrawal(saga);
