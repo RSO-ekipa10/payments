@@ -160,6 +160,15 @@ describe("TradingClient", () => {
     expect(server.received).toHaveLength(sent);
   });
 
+  it("goes on for the others while trading has lost the data of one organization", async () => {
+    debitReplies = Array.from({ length: 6 }, () => ({ status: 503, json: { code: "tenant_not_ready" } }));
+    const strict = trading({ breakerAfter: 1, breakerOpenMs: 60_000 });
+    expect(await strict.debit(debit)).toMatchObject({ kind: "unknown", reason: expect.stringContaining("tenant_not_ready") });
+    expect((await strict.debit(debit)).kind).toBe("unknown");
+    expect(debitCalls()).toHaveLength(6);
+    expect(await strict.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID, tenantId: "another" })).toEqual({ kind: "debited" });
+  });
+
   it("is unknown when the circuit opens between attempts of one call: a request had left", async () => {
     debitReplies = [500, 500, 500].map((status) => ({ status, json: {} }));
     expect((await trading({ attempts: 3, breakerAfter: 2, breakerOpenMs: 60_000 }).debit(debit)).kind).toBe("unknown");

@@ -49,6 +49,8 @@ export class FailedCall extends Error {
     readonly temporary: boolean,
     /** The wait the answer asks for before the next call; null when it asks for none. */
     readonly retryAfterMs: number | null = null,
+    /** The other side's own code for it; null when it named none. */
+    readonly problem: string | null = null,
   ) {
     super(message);
     this.name = "FailedCall";
@@ -63,7 +65,7 @@ export class UnexpectedStatus extends FailedCall {
     detail?: string,
     retryAfterMs: number | null = null,
   ) {
-    super(detail === undefined ? `HTTP ${status}` : `HTTP ${status}: ${detail}`, status === 429 || status >= 500, retryAfterMs);
+    super(detail === undefined ? `HTTP ${status}` : `HTTP ${status}: ${detail}`, status === 429 || status >= 500, retryAfterMs, code);
     this.name = "UnexpectedStatus";
   }
 }
@@ -110,8 +112,12 @@ export const refusedAtOnce = (error: unknown): boolean =>
 /** The other side cannot be used right now, whatever is asked of it. */
 export const isOutage = (error: unknown): boolean => mayPassSoon(error) || refusedAtOnce(error);
 
-// A stale token says nothing about the other side's health, so it is retried without counting toward the circuit.
-const countsAgainstCircuit = (error: unknown): boolean => mayPassSoon(error) && !(error instanceof StaleToken);
+/** What a side that works answers about one organization alone. All of them share its circuit, so it must not open for one. */
+const ABOUT_ONE_TENANT: ReadonlySet<string> = new Set(["tenant_not_ready"]);
+
+// Tried again like the rest, but they say nothing about the other side's health: a stale token, and one organization's trouble.
+const countsAgainstCircuit = (error: unknown): boolean =>
+  mayPassSoon(error) && !(error instanceof StaleToken) && !(error instanceof FailedCall && ABOUT_ONE_TENANT.has(error.problem ?? ""));
 
 /** The wait a Retry-After header asks for, in seconds or until a date; null without one or for anything else. */
 export function retryAfterMs(headers: Pick<Headers, "get">, now = Date.now()): number | null {
