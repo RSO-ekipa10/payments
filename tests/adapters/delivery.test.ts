@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { RETRY_MAX_MS, handleDelivery, retryDelayMs } from "../../src/adapters/events/delivery.js";
+import { PERSON_EVERY, RETRY_MAX_MS, handleDelivery, retryDelayMs } from "../../src/adapters/events/delivery.js";
 import type { Delivery } from "../../src/adapters/events/delivery.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import { createLogger } from "../../src/logger.js";
@@ -64,6 +64,18 @@ describe("handleDelivery", () => {
       expect(settled).toEqual([`nak ${delay}`]);
       expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: expect.objectContaining({ eventId: "evt-1", deliveryCount: count }) }));
     }
+  });
+
+  it("calls a person about once an hour for an event that keeps failing", async () => {
+    const logger = new RecordingLogger();
+    for (const count of [PERSON_EVERY - 1, PERSON_EVERY, PERSON_EVERY + 1, 2 * PERSON_EVERY]) {
+      const { message, settled } = delivery(event, count);
+      await expect(handleDelivery(message, () => Promise.reject(new TenantNotReady(TENANT_A)), logger)).resolves.toBe("retry");
+      expect(settled).toEqual([`nak ${RETRY_MAX_MS}`]);
+    }
+    expect(logger.lines.map(({ level }) => level)).toEqual(["warn", "error", "warn", "error"]);
+    expect(logger.lines[1]?.fields).toMatchObject({ needsPerson: true, eventId: "evt-1", deliveryCount: PERSON_EVERY });
+    expect(PERSON_EVERY * RETRY_MAX_MS).toBe(3_600_000);
   });
 
   it("drops what can never be handled, with an error log: no JSON, no CloudEvent, or the handler's verdict", async () => {
