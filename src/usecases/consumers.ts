@@ -54,8 +54,10 @@ export const tenantCreatedHandler = (deps: UseCaseDeps): ConsumedEventHandler =>
   });
 
 /**
- * WithdrawalRefunded: trading gave a failed withdrawal's credits back, and the saga ends. An event that fits no failed withdrawal (unknown, another user or amount, another state) is logged and
- * dropped: waiting cannot make it fit. A tenant without its schema yet gets the event again (TenantNotReady).
+ * WithdrawalRefunded: trading gave a failed withdrawal's credits back, and the saga ends. An event that fits no failed
+ * withdrawal (unknown, another user or amount, another state) is dropped, since waiting cannot make it fit, and a person is
+ * called: the two services disagree about credits. Only for a withdrawal that is refunded already it says nothing new. A
+ * tenant without its schema yet gets the event again (TenantNotReady).
  */
 export const withdrawalRefundedHandler = (deps: UseCaseDeps): ConsumedEventHandler =>
   inboxHandler(deps, {
@@ -66,8 +68,11 @@ export const withdrawalRefundedHandler = (deps: UseCaseDeps): ConsumedEventHandl
     transaction: (event, work: (repos: TenantRepositories) => Promise<void>) => deps.store.tenantTransaction(event.tenantId, work),
     apply: async (repos, refund, event, now) => {
       const withdrawal = await repos.withdrawals.get(refund.withdrawalId, { forUpdate: true });
-      if (withdrawal?.status !== "failed" || withdrawal.userId !== refund.userId || withdrawal.amount !== refund.amount) {
-        deps.logger.warn({ eventId: event.id, withdrawalId: refund.withdrawalId, status: withdrawal?.status ?? "unknown" }, "A WithdrawalRefunded fits no failed withdrawal: dropped");
+      const fits = withdrawal?.userId === refund.userId && withdrawal.amount === refund.amount;
+      if (withdrawal?.status !== "failed" || !fits) {
+        const fields = { tenantId: event.tenantId, eventId: event.id, withdrawalId: refund.withdrawalId, status: withdrawal?.status ?? "unknown", fits };
+        if (withdrawal?.status === "refunded" && fits) deps.logger.info(fields, "A WithdrawalRefunded came for a withdrawal that is refunded already");
+        else deps.logger.error({ needsPerson: true, ...fields }, "A WithdrawalRefunded fits no failed withdrawal: dropped");
         return;
       }
       // The event goes on with the trace, if trading handed it on; if not, the withdrawal still knows it.

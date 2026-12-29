@@ -503,7 +503,7 @@ service of the platform.
 
 `needsPerson: true` stands in every error line about something the service will not repair by itself: a payment that does not
 fit its deposit or withdrawal, a payout that may have been paid twice, a payout or a checkout session that the provider has
-lost, a debit, a payout or the check of a deposit that keeps failing, an event that is dropped or has failed for an hour, a schema that is gone. Such
+lost, credits given back for a withdrawal that is not `failed` here, a debit, a payout or the check of a deposit that keeps failing, an event that is dropped or has failed for an hour, a schema that is gone. Such
 a line may come only once, so one is enough for an alert.
 
 ## Run and test
