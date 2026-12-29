@@ -82,7 +82,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - If that webhook is lost, a background job reads the session back itself. It looks after 1, 2, 5 and 10 minutes,
   then every 20, and just after the session's own end when that comes first.
 - A completed session always wins. Declined or expired fails the deposit, and so does a session the provider no
-  longer knows. An open session keeps it pending, whatever payments' own clock says.
+  longer knows, with a line for a person: nobody can say any more whether it was paid. An open session keeps the deposit
+  pending, whatever payments' own clock says.
 - A deposit whose request never reached the provider gets its session from the job (same Idempotency-Key). If it
   still has none after 30 minutes, it fails with `provider_unavailable`: the buyer never had a link.
 
@@ -501,9 +502,9 @@ service of the platform.
 ## Lines that need a person
 
 `needsPerson: true` stands in every error line about something the service will not repair by itself: a payment that does not
-fit its deposit or withdrawal, a payout that may have been paid twice or is lost, a debit, a payout or the check of a
-deposit that keeps failing, an event that is dropped, a schema that is gone. Such a line may come only once, so one is
-enough for an alert.
+fit its deposit or withdrawal, a payout that may have been paid twice, a payout or a checkout session that the provider has
+lost, a debit, a payout or the check of a deposit that keeps failing, an event that is dropped, a schema that is gone. Such
+a line may come only once, so one is enough for an alert.
 
 ## Run and test
 

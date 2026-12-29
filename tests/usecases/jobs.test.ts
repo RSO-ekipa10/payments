@@ -85,10 +85,10 @@ describe("checkDeposits", () => {
   });
 
   it.each([
-    ["declined", (saga: Saga, sessionId: string) => saga.provider.decline(sessionId)],
-    ["expired", (saga: Saga, sessionId: string) => saga.provider.expire(sessionId)],
-    ["expired", (saga: Saga) => saga.provider.restart()],
-  ])("fails a deposit as %s when its session reads back so, or the provider forgot it", async (reason, act) => {
+    ["declined", "nobody", (saga: Saga, sessionId: string) => saga.provider.decline(sessionId)],
+    ["expired", "nobody", (saga: Saga, sessionId: string) => saga.provider.expire(sessionId)],
+    ["expired", "a person", (saga: Saga) => saga.provider.restart()],
+  ])("fails a deposit as %s and calls %s when its session reads back so, or the provider forgot it", async (reason, called, act) => {
     const saga = await setupSaga();
     const deposit = await pendingDeposit(saga);
     act(saga, deposit.providerSessionId!);
@@ -98,6 +98,8 @@ describe("checkDeposits", () => {
 
     expect(saga.deposits()[0]).toMatchObject({ status: "failed", failureReason: reason });
     expect(types(saga)).toEqual(["DepositFailed"]);
+    const line = expect.objectContaining({ needsPerson: true, depositId: deposit.id, sessionId: deposit.providerSessionId });
+    expect(errorLines(saga).map(({ fields }) => fields)).toEqual(called === "nobody" ? [] : [line]);
   });
 
   it("keeps an open session's deposit pending and looks again after 2, 5, 10, then every 20 minutes", async () => {

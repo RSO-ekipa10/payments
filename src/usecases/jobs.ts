@@ -145,6 +145,9 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
     }
     const session = await deps.provider.getCheckoutSession(deposit.providerSessionId);
     const verdict = session === null ? ({ to: "failed", reason: "expired" } as const) : depositVerdictOf(sessionOf(deposit, session).status);
+    if (session === null) {
+      deps.logger.error({ needsPerson: true, depositId: deposit.id, sessionId: deposit.providerSessionId }, "The provider no longer knows a checkout session: the deposit counts as expired, although it may have been paid");
+    }
     if (verdict !== null) {
       await settle(verdict);
       return;
