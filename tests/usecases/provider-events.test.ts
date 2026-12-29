@@ -95,7 +95,9 @@ describe("a webhook about a checkout session", () => {
 
     expect(saga.deposits()[0]?.status).toBe("failed");
     expect(outboxTypes(saga)).toEqual(["si.chance.payments.DepositFailed.v1"]);
-    expect(saga.logger.lines).toContainEqual(expect.objectContaining({ level: "error", message: expect.stringContaining("paid after all") }));
+    expect(saga.logger.lines).toContainEqual(
+      expect.objectContaining({ level: "error", message: expect.stringContaining("paid after all"), fields: expect.objectContaining({ needsPerson: true, depositId: saga.deposits()[0]?.id }) }),
+    );
   });
 
   it("attaches the session to a deposit that never stored it, and settles it", async () => {
@@ -132,7 +134,8 @@ describe("a webhook about a checkout session", () => {
     expect(await handleProviderEvent(saga.deps, eventAbout("checkout_session", sessionId))).toBe("ignored");
 
     expect(saga.deposits()[0]?.status).toBe("pending");
-    expect(saga.logger.lines.filter((line) => line.level === "error")).toHaveLength(2);
+    const line = expect.objectContaining({ needsPerson: true, depositId: deposit.id });
+    expect(saga.logger.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([line, line]);
   });
 
   it("records an event about a session the provider does not know, or one that names nothing of ours, and ignores it", async () => {
@@ -243,6 +246,8 @@ describe("a webhook about a payout", () => {
     expect(await handleProviderEvent(saga.deps, eventAbout("payout", payoutId))).toBe("ignored");
 
     expect(saga.outbox()).toEqual([]);
+    const line = expect.objectContaining({ needsPerson: true, withdrawalId: withdrawal.id });
+    expect(saga.logger.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([line, line, line]);
   });
 
   it("calls for a person when a payout of a failed withdrawal was paid: the user may get the money twice", async () => {
@@ -254,6 +259,8 @@ describe("a webhook about a payout", () => {
 
     expect(await handleProviderEvent(saga.deps, eventAbout("payout", payoutId))).toBe("ignored");
 
-    expect(saga.logger.lines).toContainEqual(expect.objectContaining({ level: "error", message: expect.stringContaining("paid twice") }));
+    expect(saga.logger.lines).toContainEqual(
+      expect.objectContaining({ level: "error", message: expect.stringContaining("paid twice"), fields: expect.objectContaining({ needsPerson: true, withdrawalId: stored.id }) }),
+    );
   });
 });

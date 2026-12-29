@@ -77,7 +77,7 @@ describe("handleDelivery", () => {
       const logger = new RecordingLogger();
       await expect(handleDelivery(message, handler, logger)).resolves.toBe("dropped");
       expect(settled).toEqual([expect.stringMatching(/^term /)]);
-      expect(logger.lines.map((line) => line.level)).toEqual(["error"]);
+      expect(logger.lines).toEqual([expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true }) })]);
     }
   });
 

@@ -283,6 +283,7 @@ describe("a debit that never gets a result", () => {
     expect(lines).toHaveLength(tries);
     expect(JSON.stringify(lines[0])).toContain("PERMISSION_DENIED");
     expect(errorLines(saga).length).toBeGreaterThanOrEqual(2);
+    for (const { fields } of errorLines(saga)) expect(fields).toMatchObject({ needsPerson: true, withdrawalId: saga.withdrawals()[0]?.id });
     expect(lines.at(-1)?.level).toBe("error");
     expect(lines[0]?.level).toBe("warn");
   });
@@ -538,6 +539,7 @@ describe("sendPayouts", () => {
     await sendPayouts(saga.deps, BATCH);
 
     expect(saga.withdrawals()[0]).toMatchObject({ status: "failed", reason: "payout_lost" });
+    expect(errorLines(saga).map(({ fields }) => fields)).toEqual([expect.objectContaining({ needsPerson: true, withdrawalId: saga.withdrawals()[0]?.id })]);
   });
 
   it.each([401, 403, 404, 409, 415])("does not refund a payout that was paid but whose answer got lost, when the repeat is refused with %s", async (status) => {
@@ -588,6 +590,7 @@ describe("sendPayouts", () => {
     expect(saga.provider.payouts()).toHaveLength(1);
     expect(types(saga)).toEqual([]);
     expect(errorLines(saga)).toHaveLength(6);
+    for (const { fields } of errorLines(saga)) expect(fields).toMatchObject({ needsPerson: true, withdrawalId: saga.withdrawals()[0]?.id });
   });
 
   it("keeps reading a payout that exists while the provider is down, and only waits", async () => {
