@@ -3,7 +3,7 @@ import { isUuid } from "../../domain/ids.js";
 import type { Deposit } from "../../domain/deposit.js";
 import type { ExchangeRates } from "../../domain/exchange-rates.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
-import type { DepositRepository, ExchangeRateRepository, InboxRepository, Logger, MadeSince, ProviderEventRepository, TenantRegistryRepository, WithdrawalRepository } from "../../usecases/ports.js";
+import type { DepositRepository, ExchangeRateRepository, InboxRepository, Logger, NextPlace, ProviderEventRepository, TenantRegistryRepository, UserAndTenantLimits, WithdrawalRepository } from "../../usecases/ports.js";
 import { provisionTenantSchema } from "./migrate.js";
 import { Table } from "./table.js";
 
@@ -153,8 +153,8 @@ const WITHDRAWAL_CHANGES = [
   "completedAt",
 ] as const;
 
-/** What deposits and withdrawals share: insert once per user and key, read, save, count. */
-function rowsOf<T extends Deposit | Withdrawal>(db: Queryable, table: Table<T>, tenantId: string, changeable: readonly (keyof Omit<T, "tenantId">)[]) {
+/** What deposits and withdrawals share: insert once per user and key, read, save, count. `countsFor`: the interval that a row counts, in SQL. */
+function rowsOf<T extends Deposit | Withdrawal>(db: Queryable, table: Table<T>, tenantId: string, changeable: readonly (keyof Omit<T, "tenantId">)[], countsFor: string) {
   const select = `SELECT ${table.columns} FROM ${table.name}`;
   const many = async (text: string, values: unknown[]): Promise<T[]> => {
     const { rows } = await db.query<Record<string, unknown>>(text, values);
@@ -168,15 +168,17 @@ function rowsOf<T extends Deposit | Withdrawal>(db: Queryable, table: Table<T>, 
     select,
     many,
     countAlone,
-    countSince: async (userId: string, after: Date): Promise<MadeSince> => {
+    nextPlace: async (userId: string, { perUser, perTenant }: UserAndTenantLimits, now: Date): Promise<NextPlace> => {
       await countAlone();
-      const { rows } = await db.query<MadeSince>(
-        `SELECT count(*) FILTER (WHERE user_id = $1)::int AS "user", count(*)::int AS tenant,
-                min(created_at) FILTER (WHERE user_id = $1) AS "oldestOfUser", min(created_at) AS "oldestOfTenant"
-           FROM ${table.name} WHERE created_at > $2`,
-        [userId, after],
+      // Nothing counts longer than a day, which keeps it to a part of the index on created_at. The limit is used up while
+      // its n-th latest end is still to come.
+      const end = `created_at + ${countsFor}`;
+      const { rows } = await db.query<NextPlace>(
+        `SELECT (array_agg(${end} ORDER BY ${end} DESC) FILTER (WHERE user_id = $1))[$3::int] AS "user", (array_agg(${end} ORDER BY ${end} DESC))[$4::int] AS tenant
+           FROM ${table.name} WHERE created_at > $2::timestamptz - interval '24 hours' AND ${end} > $2`,
+        [userId, now, perUser, perTenant],
       );
-      return rows[0] ?? { user: 0, tenant: 0, oldestOfUser: null, oldestOfTenant: null };
+      return rows[0] ?? { user: null, tenant: null };
     },
     rows: {
       async insert(entity: T): Promise<boolean> {
@@ -199,7 +201,7 @@ function rowsOf<T extends Deposit | Withdrawal>(db: Queryable, table: Table<T>, 
 
 /** The deposits of the tenant whose schema is on the search path; `tenantId` fills the entities. */
 export function depositRepository(db: Queryable, tenantId: string): DepositRepository {
-  const { select, many, countAlone, countSince, rows } = rowsOf(db, DEPOSITS, tenantId, DEPOSIT_CHANGES);
+  const { select, many, countAlone, nextPlace, rows } = rowsOf(db, DEPOSITS, tenantId, DEPOSIT_CHANGES, "interval '24 hours'");
   return {
     ...rows,
     // SKIP LOCKED: a deposit another instance is looking at is left to it.
@@ -213,13 +215,15 @@ export function depositRepository(db: Queryable, tenantId: string): DepositRepos
       );
       return counts[0] ?? { user: 0, tenant: 0 };
     },
-    countSince,
+    nextPlace,
   };
 }
 
 /** The withdrawals of the tenant whose schema is on the search path. */
 export function withdrawalRepository(db: Queryable, tenantId: string): WithdrawalRepository {
-  const { select, many, countSince, rows } = rowsOf(db, WITHDRAWALS, tenantId, WITHDRAWAL_CHANGES);
+  // As countsForMs in the domain.
+  const countsFor = "CASE WHEN reason = 'trading_unavailable' THEN interval '1 hour' ELSE interval '24 hours' END";
+  const { select, many, nextPlace, rows } = rowsOf(db, WITHDRAWALS, tenantId, WITHDRAWAL_CHANGES, countsFor);
   const due = (status: "requested" | "debited", column: "next_debit_at" | "next_payout_at") => (now: Date, limit: number) =>
     many(`${select} WHERE status = '${status}' AND ${column} <= $1 ORDER BY ${column}, id LIMIT $2 FOR UPDATE SKIP LOCKED`, [now, limit]);
   return {
@@ -229,6 +233,6 @@ export function withdrawalRepository(db: Queryable, tenantId: string): Withdrawa
     // Read once a day, so it needs no index. updated_at is when one failed, but moves with every look at a payout.
     listWaiting: (before, limit) =>
       many(`${select} WHERE (status = 'failed' AND updated_at < $1) OR (status = 'debited' AND created_at < $1) ORDER BY created_at, id LIMIT $2`, [before, limit]),
-    countSince,
+    nextPlace,
   };
 }

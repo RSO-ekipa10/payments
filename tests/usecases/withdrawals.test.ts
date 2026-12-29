@@ -94,6 +94,23 @@ describe("requestWithdrawal", () => {
     await expect(withdraw("w50")).resolves.toMatchObject({ created: true });
   });
 
+  it("forgets after an hour what could not be sent to trading, and nothing else", async () => {
+    const saga = await setupSaga();
+    const deps = { ...saga.deps, perDay: { perUser: 3, perTenant: 500 } };
+    const withdraw = (key: string) => requestWithdrawal(deps, tenantCaller(), { idempotencyKey: key, amount: 100 });
+    await withdraw("sent");
+    for (const key of ["lost-1", "lost-2"]) {
+      saga.trading.answerNext({ kind: "not_sent", reason: "circuit open" });
+      await expect(withdraw(key)).rejects.toMatchObject({ code: "trading_unavailable" });
+    }
+    await expect(withdraw("w1")).rejects.toMatchObject({ code: "too_many_withdrawals", retryAfterSeconds: 3600 });
+
+    saga.clock.advanceMs(3_600_000);
+    await withdraw("w1");
+    await withdraw("w2");
+    await expect(withdraw("w3")).rejects.toMatchObject({ code: "too_many_withdrawals", retryAfterSeconds: 23 * 3600 });
+  });
+
   it("answers a repeat with its withdrawal when the first request took the last place while the repeat waited", async () => {
     const saga = await setupSaga();
     const { store } = saga.deps;

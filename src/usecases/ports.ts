@@ -81,12 +81,10 @@ export interface TenantRegistryRepository {
   provision(tenantId: string, at: Date): Promise<void>;
 }
 
-/** What was made after some moment, by one user and in the whole tenant, and when the oldest of each was made. */
-export interface MadeSince {
-  user: number;
-  tenant: number;
-  oldestOfUser: Date | null;
-  oldestOfTenant: Date | null;
+/** When one more fits into the limits per day of the user and of the whole tenant again; null where it fits now. */
+export interface NextPlace {
+  user: Date | null;
+  tenant: Date | null;
 }
 
 export interface DepositRepository {
@@ -107,8 +105,8 @@ export interface DepositRepository {
    * tenant gets an answer, so requests at the same moment cannot all count the same number and pass the limit together.
    */
   countOpen(userId: string): Promise<{ user: number; tenant: number }>;
-  /** Every deposit made after `after`, whatever became of it; one count at a time in a tenant, like `countOpen`. */
-  countSince(userId: string, after: Date): Promise<MadeSince>;
+  /** Every deposit counts for 24 hours, whatever became of it; one count at a time in a tenant, like `countOpen`. */
+  nextPlace(userId: string, limits: UserAndTenantLimits, now: Date): Promise<NextPlace>;
 }
 
 export interface WithdrawalRepository {
@@ -124,8 +122,8 @@ export interface WithdrawalRepository {
   claimPayoutDue(now: Date, limit: number): Promise<Withdrawal[]>;
   /** The oldest that wait since before `before`: failed ones for trading's refund, debited ones for the payout. */
   listWaiting(before: Date, limit: number): Promise<Withdrawal[]>;
-  /** Like the deposits' one, the rejected ones included. */
-  countSince(userId: string, after: Date): Promise<MadeSince>;
+  /** Like the deposits' one, the rejected ones included; each counts for `countsForMs`. */
+  nextPlace(userId: string, limits: UserAndTenantLimits, now: Date): Promise<NextPlace>;
 }
 
 /** The last exchange rates; only the newest are kept. */

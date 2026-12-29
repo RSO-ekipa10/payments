@@ -151,28 +151,29 @@ describe("deposits", () => {
     });
   });
 
-  it("are counted by the hour whatever became of them, and one request after the other", async () => {
+  it("are counted by the day whatever became of them, and one request after the other", async () => {
     const tenant = "018f3c1e-7a00-7000-8000-0000000000ef";
     await store.transaction((r) => r.tenants.provision(tenant, NOW));
     await store.tenantTransaction(tenant, async (r) => {
-      await r.deposits.insert(deposit(720, { tenantId: tenant, userId: "even", now: minutes(-61) }));
+      await r.deposits.insert(deposit(720, { tenantId: tenant, userId: "even", now: minutes(-24 * 60) }));
       await r.deposits.insert(deposit(721, { tenantId: tenant, userId: "odd", now: minutes(-50) }));
       const ended = attachCheckoutSession(deposit(721, { tenantId: tenant, userId: "odd", now: minutes(-50) }), { id: "cs_721", url: "https://provider.example/checkout/cs_721" }, NOW);
       await r.deposits.save(failDeposit(ended, "declined", NOW));
     });
-    const counts = await Promise.all(
+    const next = (userId: string, perUser: number, perTenant: number) => store.tenantTransaction(tenant, (r) => r.deposits.nextPlace(userId, { perUser, perTenant }, NOW));
+    const made = await Promise.all(
       Array.from({ length: 6 }, (_, n) =>
         store.tenantTransaction(tenant, async (r) => {
-          const made = await r.deposits.countSince("even", minutes(-60));
-          await r.deposits.insert(deposit(730 + n, { tenantId: tenant, userId: "even" }));
-          return made;
+          if ((await r.deposits.nextPlace("even", { perUser: 3, perTenant: 500 }, NOW)).user !== null) return false;
+          return r.deposits.insert(deposit(730 + n, { tenantId: tenant, userId: "even" }));
         }),
       ),
     );
-    expect(counts.map((made) => made.user).sort()).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(counts.map((made) => made.tenant).sort()).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(await store.tenantTransaction(tenant, (r) => r.deposits.countSince("even", minutes(-60)))).toEqual({ user: 6, tenant: 7, oldestOfUser: NOW, oldestOfTenant: minutes(-50) });
-    expect(await store.tenantTransaction(tenant, (r) => r.deposits.countSince("nobody", minutes(1)))).toEqual({ user: 0, tenant: 0, oldestOfUser: null, oldestOfTenant: null });
+    expect(made.filter(Boolean)).toHaveLength(3);
+    // The one of a day ago no longer counts, the one of "odd" goes first.
+    expect(await next("even", 3, 4)).toEqual({ user: minutes(24 * 60), tenant: minutes(24 * 60 - 50) });
+    expect(await next("even", 4, 5)).toEqual({ user: null, tenant: null });
+    expect(await next("nobody", 1, 3)).toEqual({ user: null, tenant: minutes(24 * 60) });
   });
 
   it("give a repeat that comes together with its first request the same deposit, also at the last free place", async () => {
@@ -270,16 +271,19 @@ describe("withdrawals", () => {
     expect(await found(1)).toEqual([id(55)]);
   });
 
-  it("are counted since a moment, the rejected ones too", async () => {
+  it("count for a day, the rejected ones too, but for an hour when they could not be sent to trading", async () => {
     const tenant = "018f3c1e-7a00-7000-8000-0000000000f1";
     await store.transaction((r) => r.tenants.provision(tenant, NOW));
-    const made = (n: number) => newWithdrawal({ id: id(n), tenantId: tenant, userId: "u", amount: 10, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now: NOW });
+    const made = (n: number, now = NOW) => newWithdrawal({ id: id(n), tenantId: tenant, userId: "u", amount: 10, idempotencyKey: `w-${n}`, requestHash: "h", correlationId: "corr-1", now });
     await store.tenantTransaction(tenant, async (r) => {
       for (const n of [41, 42, 43]) await r.withdrawals.insert(made(n));
+      for (const [n, at] of [[44, minutes(-20)], [45, minutes(-60)]] as const) await r.withdrawals.insert(rejectWithdrawal(made(n, at), "trading_unavailable", at));
       await r.withdrawals.save(rejectWithdrawal(made(42), "insufficient_credits", NOW));
       await r.withdrawals.save(markDebited(made(43), NOW));
     });
-    expect(await store.tenantTransaction(tenant, (r) => r.withdrawals.countSince("u", minutes(-60)))).toEqual({ user: 3, tenant: 3, oldestOfUser: NOW, oldestOfTenant: NOW });
+    const next = (perUser: number, perTenant: number) => store.tenantTransaction(tenant, (r) => r.withdrawals.nextPlace("u", { perUser, perTenant }, NOW));
+    expect(await next(3, 4)).toEqual({ user: minutes(24 * 60), tenant: minutes(40) });
+    expect(await next(5, 5)).toEqual({ user: null, tenant: null });
   });
 
   it("never let two tenants' transactions at once see each other's rows through a pooled connection", async () => {

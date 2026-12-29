@@ -41,7 +41,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - Both `POST`s answer `429` with `Retry-After`, and store nothing, once the user has made 50 deposits (or withdrawals) in
   the last 24 hours, or the organization 500: `too_many_deposits`, `too_many_withdrawals`. Those that ended count too,
   and so do rejected withdrawals: each is a row here and at trading, and most are an event that the stream keeps for 30
-  days. It has room for a certain number, and when it is full nobody's deposit is credited any more.
+  days. It has room for a certain number, and when it is full nobody's deposit is credited any more. A withdrawal that
+  could not be sent to trading is neither, so it counts for one hour only: a short outage uses up nobody's day.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
   answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key

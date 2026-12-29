@@ -29,6 +29,14 @@ export type WithdrawalFailureReason = (typeof WITHDRAWAL_FAILURE_REASONS)[number
 
 export type WithdrawalReason = WithdrawalRejectReason | WithdrawalFailureReason;
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * How long a withdrawal counts towards the limits per day. One that could not be sent to trading is a row here and nothing
+ * else, and whoever tries again as told makes fifty of them in a few minutes of trading's absence: an hour is enough.
+ */
+export const countsForMs = ({ reason }: Pick<Withdrawal, "reason">): number => (reason === "trading_unavailable" ? HOUR_MS : 24 * HOUR_MS);
+
 const NEXT: Readonly<Record<WithdrawalStatus, readonly WithdrawalStatus[]>> = {
   requested: ["debited", "rejected"],
   debited: ["paid_out", "failed"],
