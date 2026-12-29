@@ -101,9 +101,11 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - A payout whose create may have reached the provider is never given up, only retried, with an error line after many
   tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails; only the
   provider's own `payout_not_found` says so, not any `404` on the way there.
-- Once a day it logs every withdrawal that has had neither its money nor its refund for over an hour, for a person
+- Once a day it logs the withdrawals that have had neither their money nor their refund for over an hour, for a person
   (`needsPerson`): a payout that the provider keeps `pending`, or a refund whose event got lost between here and trading,
-  fails at nothing and would otherwise cost the user the credits without a trace.
+  fails at nothing and would otherwise cost the user the credits without a trace. The first look comes ten minutes after a
+  start, when what only waited for this service has been paid; one that fails is repeated after ten minutes. It names up
+  to 100 of an organization and says when there are more.
 
 Every job claims its rows under a short lease (`FOR UPDATE SKIP LOCKED`), calls out with no transaction open, and
 stores the result only if nothing else got there first. Two replicas can still ask for the same thing, when a batch takes

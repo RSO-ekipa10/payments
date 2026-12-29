@@ -16,14 +16,20 @@ export interface JobRunnerOptions {
   retentionMs?: number;
   /** The least time between two purges of those ids; an hour when not given. */
   purgeEveryMs?: number;
-  /** The least time between two looks for withdrawals that wait too long; a day when not given, like the window of the alert. */
-  reportEveryMs?: number;
 }
+
+/**
+ * How often a tenant may come up for the look for withdrawals that wait too long, and how long after the start the first
+ * does: by then the passes have paid what only waited for this service.
+ */
+const REPORT_EVERY_MS = 600_000;
+/** How many of a tenant the look names. */
+const REPORT_LIMIT = 100;
 
 /**
  * Runs the background jobs (src/usecases/jobs.ts) in a loop: again at once after a full batch, after pollMs otherwise,
  * backing off when a pass fails. After a pass it deletes the old ids of the inbox and of the webhooks, and once a day it
- * looks for withdrawals that wait too long. One runner per process; replicas are kept apart by the jobs' leases, not here.
+ * looks for each tenant's withdrawals that wait too long. One runner per process; replicas are kept apart by the jobs' leases, not here.
  */
 export class JobRunner {
   private readonly batchSize: number;
@@ -42,7 +48,8 @@ export class JobRunner {
       if (purged > 0) logger.info({ purged }, "Deleted old ids of consumed events and webhooks");
       return purged;
     });
-    this.reportIfDue = atMostEvery(options.reportEveryMs ?? 24 * 3_600_000, () => clock.now().getTime(), () => reportWaitingWithdrawals(options.deps, this.batchSize));
+    const lookedAt = new Map<string, number>();
+    this.reportIfDue = atMostEvery(REPORT_EVERY_MS, () => clock.now().getTime(), () => reportWaitingWithdrawals(options.deps, REPORT_LIMIT, lookedAt), "later");
     this.loop = new PollingLoop({
       name: "background jobs",
       logger,

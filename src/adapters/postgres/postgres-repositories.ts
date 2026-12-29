@@ -232,7 +232,10 @@ export function withdrawalRepository(db: Queryable, tenantId: string): Withdrawa
     claimPayoutDue: due("debited", "next_payout_at"),
     // Read once a day, so it needs no index. updated_at is when one failed, but moves with every look at a payout.
     listWaiting: (before, limit) =>
-      many(`${select} WHERE (status = 'failed' AND updated_at < $1) OR (status = 'debited' AND created_at < $1) ORDER BY created_at, id LIMIT $2`, [before, limit]),
+      many(
+        `${select} WHERE (status = 'failed' AND updated_at < $1) OR (status = 'debited' AND COALESCE(payout_requested_at, created_at) < $1) ORDER BY created_at, id LIMIT $2`,
+        [before, limit],
+      ),
     nextPlace,
   };
 }

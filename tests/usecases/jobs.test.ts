@@ -646,16 +646,51 @@ describe("reportWaitingWithdrawals", () => {
     expect(errorLines(saga)).toEqual([expect.objectContaining({ message: expect.stringContaining("not settled"), fields: expect.objectContaining({ needsPerson: true, withdrawalId: id }) })]);
   });
 
-  it("goes on with the other tenants when one cannot be read", async () => {
+  it("counts the hour of a payout from when it was asked for, not from the request", async () => {
+    const saga = await setupSaga();
+    saga.trading.answerNext({ kind: "unknown", reason: "timeout" });
+    await debitedWithdrawal(saga);
+    saga.clock.advanceMs(2 * WAITING_ALERT_MS);
+    await runDueWork(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited" });
+
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+    saga.clock.advanceMs(WAITING_ALERT_MS + 1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
+  });
+
+  it("names as many as it may and says that there are more", async () => {
+    const saga = await setupSaga();
+    saga.settings.payoutsFail = true;
+    for (let n = 0; n < 3; n += 1) await debitedWithdrawal(saga, 10);
+    await sendPayouts(saga.deps, BATCH);
+    saga.clock.advanceMs(WAITING_ALERT_MS + 1);
+
+    expect(await reportWaitingWithdrawals(saga.deps, 2)).toBe(2);
+    expect(errorLines(saga)).toHaveLength(3);
+    expect(errorLines(saga).at(-1)).toMatchObject({ message: expect.stringContaining("More withdrawals"), fields: { needsPerson: true, tenantId: TENANT_A, named: 2 } });
+    expect(await reportWaitingWithdrawals(saga.deps, 3)).toBe(3);
+    expect(errorLines(saga)).toHaveLength(6);
+  });
+
+  it("goes on with the other tenants when one cannot be read, and leaves only those out that it has read today", async () => {
     const saga = await setupSaga();
     await debitedWithdrawal(saga);
     saga.settings.payoutsFail = true;
     await sendPayouts(saga.deps, BATCH);
     saga.clock.advanceMs(WAITING_ALERT_MS + 1);
     const list = saga.store.repositories.tenants.list.bind(saga.store.repositories.tenants);
-    saga.store.repositories.tenants.list = async () => ["018f3c1e-7a00-7000-8000-0000000000cc", ...(await list())];
+    const missing = "018f3c1e-7a00-7000-8000-0000000000cc";
+    saga.store.repositories.tenants.list = async () => [missing, ...(await list())];
+    const lookedAt = new Map<string, number>();
 
-    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH, lookedAt)).toBe(1);
+    expect(lookedAt.has(TENANT_A)).toBe(true);
+    expect(lookedAt.has(missing)).toBe(false);
+    saga.clock.advanceMs(24 * 60 * MINUTE - 1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH, lookedAt)).toBe(0);
+    saga.clock.advanceMs(1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH, lookedAt)).toBe(1);
   });
 });
 

@@ -34,6 +34,8 @@ export const DEBIT_ALERT_ATTEMPTS = 10;
 export const DEPOSIT_ALERT_ATTEMPTS = 20;
 /** A payout and a refund take seconds. After this long one got stuck at the provider or lost on the way to trading. */
 export const WAITING_ALERT_MS = 3_600_000;
+/** How often such a one is named: once in the window of the alert. */
+const WAITING_REPORT_EVERY_MS = 24 * 3_600_000;
 /** Waits after a provider failure: 5 s, doubling up to 5 minutes. */
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 300_000;
@@ -303,18 +305,24 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
 /**
  * Calls a person for every withdrawal whose credits are taken and that got neither its money nor its refund for an hour.
  * The steps that fail count their attempts; a payout that stays pending and a refund that never comes fail at nothing.
- * Returns how many there are, at most `limit` of each tenant.
+ * Names at most `limit` of each tenant and says when there are more; returns how many it named. A tenant in `lookedAt`
+ * is left out for a day after its last look, but not after one that failed.
  */
-export async function reportWaitingWithdrawals(deps: Pick<PaymentsDeps, "store" | "clock" | "logger">, limit: number): Promise<number> {
-  const before = addMs(deps.clock.now(), -WAITING_ALERT_MS);
+export async function reportWaitingWithdrawals(deps: Pick<PaymentsDeps, "store" | "clock" | "logger">, limit: number, lookedAt = new Map<string, number>()): Promise<number> {
+  const now = deps.clock.now();
+  const before = addMs(now, -WAITING_ALERT_MS);
   let waiting = 0;
   for (const tenantId of await deps.store.repositories.tenants.list()) {
+    if (now.getTime() - (lookedAt.get(tenantId) ?? Number.NEGATIVE_INFINITY) < WAITING_REPORT_EVERY_MS) continue;
     try {
-      for (const { id, status, createdAt } of await deps.store.tenantTransaction(tenantId, (repos) => repos.withdrawals.listWaiting(before, limit))) {
+      const found = await deps.store.tenantTransaction(tenantId, (repos) => repos.withdrawals.listWaiting(before, limit + 1));
+      lookedAt.set(tenantId, now.getTime());
+      for (const { id, status, createdAt } of found.slice(0, limit)) {
         waiting += 1;
         const what = status === "failed" ? "A failed withdrawal was never refunded: its credits are gone until trading gives them back" : "A payout is not settled: the credits are taken, and the provider has not paid yet";
         deps.logger.error({ needsPerson: true, tenantId, withdrawalId: id, createdAt: createdAt.toISOString() }, what);
       }
+      if (found.length > limit) deps.logger.error({ needsPerson: true, tenantId, named: limit }, "More withdrawals of this tenant wait like the ones named");
     } catch (error) {
       deps.logger.warn({ err: error, tenantId }, "The waiting withdrawals of a tenant could not be looked through");
     }

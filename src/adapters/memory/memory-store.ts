@@ -175,7 +175,7 @@ function withdrawalRepository(tenant: () => TenantRows, tenantId: string): Withd
     listWaiting: (before, limit) =>
       Promise.resolve(
         tenant()
-          .withdrawals.filter((row) => (row.status === "failed" && row.updatedAt < before) || (row.status === "debited" && row.createdAt < before))
+          .withdrawals.filter((row) => (row.status === "failed" && row.updatedAt < before) || (row.status === "debited" && (row.payoutRequestedAt ?? row.createdAt) < before))
           .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
           .slice(0, limit)
           .map((row) => ({ ...row, tenantId })),
