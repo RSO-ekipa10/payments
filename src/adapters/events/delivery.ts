@@ -26,6 +26,9 @@ export type DeliveryResult = "acked" | "retry" | "dropped";
 export const RETRY_BASE_MS = 1000;
 export const RETRY_MAX_MS = 30_000;
 
+/** Every so many deliveries, about once an hour at the longest wait, a person is called: the broker keeps no event for ever. */
+export const PERSON_EVERY = 120;
+
 /** The wait before the next delivery after the n-th failed one: 1 s, 2 s, 4 s ... at most 30 s. */
 export const retryDelayMs = (deliveryCount: number): number => Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(Math.max(deliveryCount - 1, 0), 10));
 
@@ -35,7 +38,7 @@ export function handleDelivery(delivery: Delivery, handler: ConsumedEventHandler
   return processInTrace(delivery, async (handling) => {
     const drop = (why: string, error = new UnprocessableEvent(why), fields: object = {}): DeliveryResult => {
       handling.failed(error);
-      logger.error({ subject, ...fields }, `${why}; dropping it`);
+      logger.error({ needsPerson: true, subject, ...fields }, `${why}; dropping it`);
       delivery.term(why);
       return "dropped";
     };
@@ -53,9 +56,15 @@ export function handleDelivery(delivery: Delivery, handler: ConsumedEventHandler
       await handler(event);
     } catch (error) {
       if (error instanceof UnprocessableEvent) return drop("A consumed event can never be handled", error, { eventId: event.id, err: error });
-      // Never given up: a database outage or a tenant without its schema yet passes. Later messages wait their turn.
+      // Never given up: a database outage or a tenant without its schema yet passes. Later messages wait their turn. What
+      // does not pass would be lost without a word when the event gets too old for its stream.
       handling.failed(error);
-      logger.warn({ eventId: event.id, subject, deliveryCount, err: error }, "Handling a consumed event failed; it comes again");
+      const about = { eventId: event.id, subject, deliveryCount, err: error };
+      if (deliveryCount > 0 && deliveryCount % PERSON_EVERY === 0) {
+        logger.error({ needsPerson: true, ...about }, "A consumed event cannot be handled for hours; it is lost once its stream no longer keeps it");
+      } else {
+        logger.warn(about, "Handling a consumed event failed; it comes again");
+      }
       delivery.nak(retryDelayMs(deliveryCount));
       return "retry";
     }

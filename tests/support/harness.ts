@@ -116,7 +116,7 @@ export function createCore() {
   const settings = new TestSettings();
   const flags = new TestFlags();
   const counters = new RecordingCounters();
-  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, traces: keptTraces, checkout: CHECKOUT, openDeposits: { perUser: 5, perTenant: 200 } };
+  const deps: PaymentsDeps = { store, clock, ids, logger, provider, trading, settings, flags, counters, traces: keptTraces, checkout: CHECKOUT, openDeposits: { perUser: 5, perTenant: 200 }, perDay: { perUser: 50, perTenant: 500 } };
   // What the relay would publish; tests drain the outbox into it.
   const publisher = new MemoryEventPublisher();
   return { store, clock, ids, logger, provider, trading, settings, flags, counters, deps, publisher };
@@ -171,7 +171,7 @@ export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
  * `metrics` and `tracing`, and takes the default number of requests at a time unless given `load`; it never refuses one
  * for a lagging event loop.
  */
-export async function createHarness(options: { probes?: boolean; logLevel?: string; refusedConsumers?: string[] } & Pick<WebDeps, "metrics" | "tracing" | "load"> = {}) {
+export async function createHarness(options: { probes?: boolean; logLevel?: string; refusedConsumers?: string[] } & Pick<WebDeps, "metrics" | "tracing" | "load"> & Partial<Pick<PaymentsDeps, "perDay">> = {}) {
   const core = createCore();
   await provisionTenants(core, TENANT_A, TENANT_B);
   const keys = await createTestKeys();
@@ -195,7 +195,7 @@ export async function createHarness(options: { probes?: boolean; logLevel?: stri
     logger: createLogger(options.logLevel ?? "info", "test", sink),
     auth,
     health: { ping: () => core.store.ping(), isDraining: () => draining, refusedConsumers: () => options.refusedConsumers ?? [] },
-    useCases: createUseCases(core.deps),
+    useCases: createUseCases({ ...core.deps, perDay: options.perDay ?? core.deps.perDay }),
     webhook: { secret: WEBHOOK_SECRET, nowSeconds: () => Math.floor(core.clock.now().getTime() / 1000) },
     metrics: options.metrics,
     tracing: options.tracing,

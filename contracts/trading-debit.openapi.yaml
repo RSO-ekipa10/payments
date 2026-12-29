@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
-  title: Chance trading debit endpoint (PROPOSAL)
-  version: 0.1.0-proposal
+  title: Chance trading debit endpoint
+  version: 1.0.0
   description: |
-    **Proposal.** The one synchronous call of the withdrawal saga (plan FL-C step 2), from payments to trading. The
-    owner of trading has not agreed to it yet; payments is built and tested against a fake trading that implements
-    exactly this file (an HTTP server in the tests, an in-memory fake for `APP_ENV=local`).
+    The one synchronous call of the withdrawal saga, from payments to trading, over REST; `external/trading-debit.proto`
+    is the same call over gRPC, which payments uses by default. payments is tested against a fake trading that implements
+    exactly this file (an HTTP server in the tests, an in-memory fake for `APP_ENV=local`), trading against a copy of it.
 
     - `POST /v1/internal/debits` takes credits from a user's balance for a withdrawal. It is **idempotent by
       `withdrawalId`**: a repeat with the same id answers the same and debits nothing more, so payments may repeat it
@@ -15,15 +15,14 @@ info:
       (`400`, `403`, `422`) is not final either: nothing was debited for this body, but one side needs a fix (a bug of
       payments, the client or audience of the token). The withdrawal waits in `requested`, the job tries again with
       backoff and keeps the answer as its last error, and no withdrawal is rejected for a configuration mistake.
-    - Payments sends the header `Idempotency-Key` with the `withdrawalId` (plan REL-03); trading accepts the call
+    - Payments sends the header `Idempotency-Key` with the `withdrawalId`; trading accepts the call
       without it as well.
     - The caller authenticates with a Keycloak client-credentials token of the client `payments` (audience `chance`)
       as a bearer token. The route is internal: the gateway does not route `/v1/internal`.
-    - The debit's tenant is `tenantId` of the body. It comes from payments' own withdrawal record, never from a user
-      (plan section 9).
+    - The debit's tenant is `tenantId` of the body. It comes from payments' own withdrawal record, never from a user.
     - **Amounts.** 1 credit = 1 EUR cent; `amount` is one positive integer from 1 to 1 000 000.
     - Refunding a failed payout is no call: payments publishes `WithdrawalFailed`, trading refunds by itself and
-      publishes `WithdrawalRefunded` (in `asyncapi.yaml`, a proposal as well).
+      publishes `WithdrawalRefunded` (in `asyncapi.yaml`).
 servers:
   - url: http://trading:8081
     description: Trading by its Kubernetes service name, on trading's internal port

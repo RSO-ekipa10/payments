@@ -66,7 +66,8 @@ paths:
         deposit stays `pending` without a link, the same Idempotency-Key finishes it, and the service creates the
         session on its own once it can. A deposit still without a session after 30 minutes fails with
         `provider_unavailable`. A user may have 5 pending deposits and an organization 200; one more is a `409`
-        `too_many_open_deposits` and leaves the Idempotency-Key unused.
+        `too_many_open_deposits` and leaves the Idempotency-Key unused. In 24 hours a user may start 50 and an
+        organization 500, however they end; one more is a `429` `too_many_deposits`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -143,7 +144,36 @@ paths:
         '422':
           $ref: '#/components/responses/IdempotencyKeyReused'
         '429':
-          $ref: '#/components/responses/TooManyRequests'
+          description: |
+            The user or the organization has made too many deposits in the last 24 hours (code `too_many_deposits`), or the
+            organization has its share of the requests in progress already (code `tenant_busy`). Nothing happened and the
+            Idempotency-Key is unused.
+          headers:
+            Retry-After:
+              description: Seconds until the oldest deposit of the day stops counting, or until a place may be free
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                too_many_deposits:
+                  value:
+                    type: urn:chance:problem:too-many-deposits
+                    title: Too Many Requests
+                    status: 429
+                    detail: The user has made too many deposits in the last 24 hours; try again later
+                    instance: /v1/deposits
+                    code: too_many_deposits
+                tenant_busy:
+                  value:
+                    type: urn:chance:problem:tenant-busy
+                    title: Too Many Requests
+                    status: 429
+                    detail: This organization has too many requests in progress; try again shortly
+                    instance: /v1/deposits
+                    code: tenant_busy
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/deposits/{id}:
@@ -197,9 +227,10 @@ paths:
         body>")`, checked over the body exactly as it arrived, in constant time, against every `v1` of the header; a `t`
         more than 300 seconds away from now is refused. The body is thin: it names the event and the object, nothing else.
 
-        Once the signature holds, the service stores the provider's event id (a repeat answers `200` with status
-        `duplicate` and changes nothing), reads the object back from the provider (`GET`) and acts on the state it
-        reads, never on the event's type. The ids in the object's metadata (tenant, and deposit or withdrawal) are
+        Once the signature holds, the service reads the object back from the provider (`GET`) and acts on the state it
+        reads, never on the event's type. With the change it stores the provider's event id: a repeat answers `200` with
+        status `duplicate` and changes nothing. While the object cannot be read, nothing is stored and the answer is
+        `503`, so the provider's next try counts. The ids in the object's metadata (tenant, and deposit or withdrawal) are
         trusted only after the signature check and the read-back.
       security: []
       parameters:
@@ -346,7 +377,36 @@ paths:
         '422':
           $ref: '#/components/responses/IdempotencyKeyReused'
         '429':
-          $ref: '#/components/responses/TooManyRequests'
+          description: |
+            The user or the organization has made too many withdrawals in the last 24 hours (code `too_many_withdrawals`), or the
+            organization has its share of the requests in progress already (code `tenant_busy`). Nothing happened and the
+            Idempotency-Key is unused.
+          headers:
+            Retry-After:
+              description: Seconds until the oldest withdrawal of the day stops counting, or until a place may be free
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                too_many_withdrawals:
+                  value:
+                    type: urn:chance:problem:too-many-withdrawals
+                    title: Too Many Requests
+                    status: 429
+                    detail: The user has made too many withdrawals in the last 24 hours; try again later
+                    instance: /v1/withdrawals
+                    code: too_many_withdrawals
+                tenant_busy:
+                  value:
+                    type: urn:chance:problem:tenant-busy
+                    title: Too Many Requests
+                    status: 429
+                    detail: This organization has too many requests in progress; try again shortly
+                    instance: /v1/withdrawals
+                    code: tenant_busy
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/withdrawals/{id}:

@@ -1,9 +1,10 @@
 import { isUuid } from "../../domain/ids.js";
 import type { Deposit } from "../../domain/deposit.js";
 import type { ExchangeRates } from "../../domain/exchange-rates.js";
+import { countsForMs } from "../../domain/withdrawal.js";
 import type { Withdrawal } from "../../domain/withdrawal.js";
 import { TenantNotReady } from "../../usecases/errors.js";
-import type { DepositRepository, OutboxRow, Repositories, Store, TenantRepositories, WithdrawalRepository } from "../../usecases/ports.js";
+import type { DepositRepository, NextPlace, OutboxRow, Repositories, Store, TenantRepositories, UserAndTenantLimits, WithdrawalRepository } from "../../usecases/ports.js";
 import { withAfterCommit } from "../after-commit.js";
 import { currentTraceparent } from "../tracing/events.js";
 
@@ -104,7 +105,7 @@ function sharedRepositories(state: () => MemoryState): Repositories {
 type Movement = Deposit | Withdrawal;
 
 /** What deposits and withdrawals share, as the tables' unique keys would enforce it. */
-function movementRows<T extends Movement>(rows: () => T[], tenantId: string, kind: string) {
+function movementRows<T extends Movement>(rows: () => T[], tenantId: string, kind: string, countsFor: (row: T) => number) {
   // Copies in and out: a caller never holds a stored row.
   const copy = (row: T | undefined): T | null => (row ? { ...row, tenantId } : null);
   return {
@@ -124,6 +125,16 @@ function movementRows<T extends Movement>(rows: () => T[], tenantId: string, kin
       all[index] = { ...entity };
       return Promise.resolve();
     },
+    nextPlace: (userId: string, { perUser, perTenant }: UserAndTenantLimits, now: Date): Promise<NextPlace> => {
+      // The limit is used up while its n-th latest end is still to come.
+      const nthLatestEnd = (some: T[], n: number): Date | null => {
+        const ends = some.map((row) => row.createdAt.getTime() + countsFor(row)).filter((end) => end > now.getTime());
+        const end = ends.sort((a, b) => b - a)[n - 1];
+        return end === undefined ? null : new Date(end);
+      };
+      const all = rows();
+      return Promise.resolve({ user: nthLatestEnd(all.filter((row) => row.userId === userId), perUser), tenant: nthLatestEnd(all, perTenant) });
+    },
     /** Rows in `status` whose time is due, by that time then id, at most `limit`. */
     due: (status: T["status"], at: (row: T) => Date | null, now: Date, limit: number): Promise<T[]> => {
       const isDue = (row: T): boolean => {
@@ -137,7 +148,7 @@ function movementRows<T extends Movement>(rows: () => T[], tenantId: string, kin
 }
 
 function depositRepository(tenant: () => TenantRows, tenantId: string): DepositRepository {
-  const { due, insert, ...rows } = movementRows<Deposit>(() => tenant().deposits, tenantId, "deposit");
+  const { due, insert, ...rows } = movementRows<Deposit>(() => tenant().deposits, tenantId, "deposit", () => 24 * 3_600_000);
   return {
     ...rows,
     insert(deposit) {
@@ -156,11 +167,19 @@ function depositRepository(tenant: () => TenantRows, tenantId: string): DepositR
 }
 
 function withdrawalRepository(tenant: () => TenantRows, tenantId: string): WithdrawalRepository {
-  const { due, ...rows } = movementRows<Withdrawal>(() => tenant().withdrawals, tenantId, "withdrawal");
+  const { due, ...rows } = movementRows<Withdrawal>(() => tenant().withdrawals, tenantId, "withdrawal", countsForMs);
   return {
     ...rows,
     claimDebitDue: (now, limit) => due("requested", (row) => row.nextDebitAt, now, limit),
     claimPayoutDue: (now, limit) => due("debited", (row) => row.nextPayoutAt, now, limit),
+    listWaiting: (before, limit) =>
+      Promise.resolve(
+        tenant()
+          .withdrawals.filter((row) => (row.status === "failed" && row.updatedAt < before) || (row.status === "debited" && (row.payoutRequestedAt ?? row.createdAt) < before))
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .slice(0, limit)
+          .map((row) => ({ ...row, tenantId })),
+      ),
   };
 }
 

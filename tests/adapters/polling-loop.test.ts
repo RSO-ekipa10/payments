@@ -114,4 +114,14 @@ describe("atMostEvery", () => {
     now = 1000;
     await expect(work()).resolves.toBe(2);
   });
+
+  it("waits the interval before the first run when that is to come later", async () => {
+    let now = 5000;
+    const work = atMostEvery(1000, () => now, () => Promise.resolve(7), "later");
+
+    now = 5999;
+    await expect(work()).resolves.toBe(0);
+    now = 6000;
+    await expect(work()).resolves.toBe(7);
+  });
 });

@@ -105,15 +105,30 @@ describe("WithdrawalRefunded", () => {
     ["an unknown withdrawal", () => ({ data: { withdrawalId: "018f3c1e-7a00-7000-8000-000000000404", userId: "user-1", amount: 400 } })],
     ["another user", (id) => ({ data: { withdrawalId: id, userId: "user-2", amount: 400 } })],
     ["another amount", (id) => ({ data: { withdrawalId: id, userId: "user-1", amount: 401 } })],
-  ])("logs and drops a refund of %s, and records it so it stays dropped", async (_case, fields) => {
+  ])("drops a refund of %s, calls a person, and records it so it stays dropped", async (_case, fields) => {
     const saga = await setupSaga();
     const withdrawal = await failedWithdrawal(saga);
 
     await withdrawalRefundedHandler(saga.deps)(refunded(withdrawal.id, fields(withdrawal.id)));
 
     expect(saga.withdrawals()[0]?.status).toBe("failed");
-    expect(saga.logger.lines).toContainEqual(expect.objectContaining({ level: "warn", message: expect.stringContaining("fits no failed withdrawal") }));
+    expect(saga.logger.lines).toContainEqual(
+      expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true }), message: expect.stringContaining("fits no failed withdrawal") }),
+    );
     expect(saga.inbox().map((row) => row.consumer)).toContain(WITHDRAWAL_REFUNDED_CONSUMER);
+  });
+
+  it("calls nobody for a second refund of a withdrawal that is refunded already", async () => {
+    const saga = await setupSaga();
+    const withdrawal = await failedWithdrawal(saga);
+    await withdrawalRefundedHandler(saga.deps)(refunded(withdrawal.id));
+    const before = saga.logger.lines.length;
+
+    await withdrawalRefundedHandler(saga.deps)(refunded(withdrawal.id, { id: "018f3c1e-7a00-7000-8000-000000000999" }));
+
+    expect(saga.withdrawals()[0]?.status).toBe("refunded");
+    expect(saga.inbox()).toHaveLength(2);
+    expect(saga.logger.lines.slice(before).every(({ level }) => level === "info")).toBe(true);
   });
 
   it("drops a refund of a withdrawal that did not fail", async () => {

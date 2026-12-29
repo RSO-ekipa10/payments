@@ -17,7 +17,7 @@ const debit = { withdrawalId: WITHDRAWAL_ID, tenantId: TENANT_A, userId: "user-1
 const isToken = (request: Received) => request.path.endsWith("/openid-connect/token");
 const isDebit = (request: Received) => request.path === "/v1/internal/debits";
 
-/** Trading and its Keycloak on one stub: the token endpoint, and an idempotent debit as the proposal has it. */
+/** Trading and its Keycloak on one stub: the token endpoint, and an idempotent debit as the contract has it. */
 describe("TradingClient", () => {
   const server = new StubServer();
   let credits = 1000;
@@ -49,7 +49,7 @@ describe("TradingClient", () => {
   const trading = (settings: Partial<TradingClientSettings> = {}) => new TradingClient({ baseUrl: server.url, tokens: tokens(), ...QUICK, ...settings });
   const debitCalls = () => server.received.filter(isDebit);
 
-  it("debits with the service token, the withdrawal id as Idempotency-Key and the proposal's body", async () => {
+  it("debits with the service token, the withdrawal id as Idempotency-Key and the body of the contract", async () => {
     expect(await trading().debit({ ...debit, correlationId: "corr-7" })).toEqual({ kind: "debited" });
 
     const [call] = debitCalls();
@@ -158,6 +158,15 @@ describe("TradingClient", () => {
 
     expect(await fragile.debit(debit)).toEqual({ kind: "not_sent", reason: "circuit open" });
     expect(server.received).toHaveLength(sent);
+  });
+
+  it("goes on for the others while trading has lost the data of one organization", async () => {
+    debitReplies = Array.from({ length: 6 }, () => ({ status: 503, json: { code: "tenant_not_ready" } }));
+    const strict = trading({ breakerAfter: 1, breakerOpenMs: 60_000 });
+    expect(await strict.debit(debit)).toMatchObject({ kind: "unknown", reason: expect.stringContaining("tenant_not_ready") });
+    expect((await strict.debit(debit)).kind).toBe("unknown");
+    expect(debitCalls()).toHaveLength(6);
+    expect(await strict.debit({ ...debit, withdrawalId: OTHER_WITHDRAWAL_ID, tenantId: "another" })).toEqual({ kind: "debited" });
   });
 
   it("is unknown when the circuit opens between attempts of one call: a request had left", async () => {

@@ -186,7 +186,7 @@ describe("the shared migrations", () => {
 describe("tenant schemas", () => {
   it("are made, migrated and registered by provisionTenantSchema, and a repeat changes nothing", async () => {
     const id = tenant(1);
-    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql", "003_traceparent.sql"]);
+    await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual(["001_init.sql", "002_correlation_id.sql", "003_traceparent.sql", "004_created_at_indexes.sql"]);
     await expect(migrateTenantSchema(pool, id, NOW, logger)).resolves.toEqual([]);
 
     expect(await tables(tenantSchemaName(id))).toEqual(["deposits", "schema_migrations", "withdrawals"]);
@@ -238,7 +238,7 @@ describe("tenant schemas", () => {
     await Promise.all([migrateTenantSchema(pool, id, NOW, logger), migrateTenantSchema(pool, id, NOW, logger)]);
     await Promise.all([runMigrations(pool, logger), runMigrations(pool, logger)]);
 
-    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(3);
+    expect(await count(`SELECT 1 FROM "${tenantSchemaName(id)}".schema_migrations`)).toBe(4);
   });
 
   it("get the columns for the correlation id and the trace at the next start when they were made before them; their rows stay readable, and the version before can go on", async () => {
@@ -255,7 +255,7 @@ describe("tenant schemas", () => {
 
     const report = await runMigrations(pool, logger);
 
-    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql"]);
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql", "004_created_at_indexes.sql"]);
     const early = { tenantId: id, amount: 500, correlationId: null, traceparent: null };
     await inTenant(id, async (client) => {
       await expect(depositRepository(client, id).findByIdempotencyKey("early", "early-deposit")).resolves.toMatchObject(early);
@@ -279,7 +279,7 @@ describe("while an update runs two versions", () => {
 
     const report = await runMigrations(pool, logger);
 
-    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql"]);
+    expect(report.tenants[tenantSchemaName(id)]).toEqual(["002_correlation_id.sql", "003_traceparent.sql", "004_created_at_indexes.sql"]);
     await expect(read(id)).resolves.toBeNull();
   });
 
@@ -295,10 +295,10 @@ describe("while an update runs two versions", () => {
     try {
       const report = await runMigrations(pool, lines);
 
-      expect(report.tenants).toEqual({ [tenantSchemaName(behind)]: ["002_correlation_id.sql", "003_traceparent.sql"] });
+      expect(report.tenants).toEqual({ [tenantSchemaName(behind)]: ["002_correlation_id.sql", "003_traceparent.sql", "004_created_at_indexes.sql"] });
       expect(await schemaExists(tenantSchemaName(lost))).toBe(false);
       expect(await tables(tenantSchemaName(half))).toEqual([]);
-      expect(lines.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([lost, half].map((id) => ({ schema: tenantSchemaName(id) })));
+      expect(lines.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([lost, half].map((id) => ({ needsPerson: true, schema: tenantSchemaName(id) })));
     } finally {
       await pool.query("DELETE FROM shared.tenant_registry WHERE tenant_id = ANY($1)", [[lost, half]]);
     }
@@ -319,7 +319,7 @@ describe("while an update runs two versions", () => {
     } finally {
       user.release();
     }
-    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(busy)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
+    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(busy)]: ["002_correlation_id.sql", "003_traceparent.sql", "004_created_at_indexes.sql"] } });
   });
 
   it("a file that the driver gave up on while the server went on is not half applied by the next tenant's commit", async () => {
@@ -353,7 +353,7 @@ describe("while an update runs two versions", () => {
     await migrateTenantSchema(pool, id, NOW, logger, older());
 
     await expect(runMigrations(pool, logger, MIGRATIONS_DIRS, AbortSignal.abort())).resolves.toEqual({ shared: [], tenants: {} });
-    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(id)]: ["002_correlation_id.sql", "003_traceparent.sql"] } });
+    await expect(runMigrations(pool, logger)).resolves.toMatchObject({ tenants: { [tenantSchemaName(id)]: ["002_correlation_id.sql", "003_traceparent.sql", "004_created_at_indexes.sql"] } });
   });
 });
 

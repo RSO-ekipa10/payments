@@ -10,9 +10,8 @@ info:
       days (`STREAM_MAX_AGE_DAYS`, equal in every service, so a consumer started later still finds older events), a
       duplicate window of 2 minutes. The NATS header `Nats-Msg-Id` carries the event `id`.
     - A published message's subject is `chance.payments.<Event>.<tenantId>`.
-    - Consumed: `TenantCreated` (stream `TENANTS`, from tenants) and `WithdrawalRefunded` (stream `TRADING`, **a
-      proposal** to the owner of trading and not agreed yet: payments starts and keeps running while there is no
-      stream `TRADING`, and retries until there is one).
+    - Consumed: `TenantCreated` (stream `TENANTS`, from tenants) and `WithdrawalRefunded` (stream `TRADING`, from trading).
+      payments starts and keeps running while one of the streams is missing, and retries until it is there.
     - At-least-once delivery, in order within a tenant: consumers drop duplicates by the event `id`, take the tenant
       from `tenantid` and ignore fields they do not know.
     - **Amounts.** `amount` is credits, which are EUR cents: one positive integer from 1 to 1 000 000.
@@ -72,7 +71,7 @@ channels:
         $ref: '#/components/messages/TenantCreated'
   withdrawalRefunded:
     address: chance.trading.WithdrawalRefunded.{tenantId}
-    description: PROPOSAL. Consumed from the stream TRADING. Trading gave back the credits of a failed withdrawal; payments marks it refunded
+    description: Consumed from the stream TRADING. Trading gave back the credits of a failed withdrawal; payments marks it refunded
     parameters:
       tenantId:
         description: The tenant's id (UUID)
@@ -110,7 +109,7 @@ operations:
     action: receive
     channel:
       $ref: '#/channels/withdrawalRefunded'
-    summary: PROPOSAL. Marks the withdrawal refunded; the event id is stored in the same transaction
+    summary: Marks the withdrawal refunded; the event id is stored in the same transaction
 
 components:
   messages:
@@ -154,7 +153,7 @@ components:
         $ref: '#/components/schemas/TenantCreatedEvent'
     WithdrawalRefunded:
       name: WithdrawalRefunded
-      title: Withdrawal refunded (consumed, proposal)
+      title: Withdrawal refunded (consumed)
       contentType: application/json
       payload:
         $ref: '#/components/schemas/WithdrawalRefundedEvent'
@@ -390,7 +389,7 @@ components:
                   format: uuid
     WithdrawalRefundedEvent:
       description: |
-        PROPOSAL to the owner of trading. Published by trading on the stream `TRADING` (subject
+        Published by trading on the stream `TRADING` (subject
         `chance.trading.WithdrawalRefunded.<tenantId>`) once it gave back the credits of a withdrawal that payments
         reported as failed. Idempotent on trading's side: one event per withdrawal id.
       allOf:

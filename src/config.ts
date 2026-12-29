@@ -6,7 +6,7 @@
 
 import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { DEFAULT_STREAM_MAX_MIB } from "./adapters/retention.js";
-import type { OpenDepositLimits } from "./usecases/ports.js";
+import type { UserAndTenantLimits } from "./usecases/ports.js";
 import { isUuid } from "./domain/ids.js";
 import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
@@ -91,7 +91,9 @@ export interface Config {
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent" | "maxConcurrentPerTenant">>;
   checkout: CheckoutConfig;
   /** How many deposits may be pending at once. */
-  openDeposits: OpenDepositLimits;
+  openDeposits: UserAndTenantLimits;
+  /** How many deposits, and how many withdrawals, may be made in 24 hours. */
+  perDay: UserAndTenantLimits;
   auth: AuthConfig;
   /** Tenants that get their schema at start; a local run only, which has no broker to deliver TenantCreated. */
   localTenantIds: string[];
@@ -324,6 +326,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     checkout,
     openDeposits: { perUser: integer("MAX_OPEN_DEPOSITS_PER_USER", 5, 1, 1000), perTenant: integer("MAX_OPEN_DEPOSITS_PER_TENANT", 200, 1, 10_000) },
+    perDay: { perUser: integer("MAX_PER_DAY_PER_USER", 50, 1, 100_000), perTenant: integer("MAX_PER_DAY_PER_TENANT", 500, 1, 1_000_000) },
     auth,
     localTenantIds: localTenantIds.map((id) => id.toLowerCase()),
     forcePayoutFailure: flag("FORCE_PAYOUT_FAILURE", false),

@@ -79,11 +79,11 @@ export class PollingLoop {
 }
 
 /**
- * `work` at most once per `everyMs`, the first call at once; a call that fails counts as well, so a database that is
- * down is not asked again at every pass. Between two runs the answer is 0.
+ * `work` at most once per `everyMs`, the first time at once or, with "later", that long from now; a call that fails
+ * counts as well, so a database that is down is not asked again at every pass. Between two runs the answer is 0.
  */
-export function atMostEvery(everyMs: number, nowMs: () => number, work: () => Promise<number>): () => Promise<number> {
-  let lastMs: number | null = null;
+export function atMostEvery(everyMs: number, nowMs: () => number, work: () => Promise<number>, first: "at once" | "later" = "at once"): () => Promise<number> {
+  let lastMs = first === "later" ? nowMs() : null;
   return () => {
     const now = nowMs();
     if (lastMs !== null && now - lastMs < everyMs) return Promise.resolve(0);

@@ -2,12 +2,12 @@ import { deferDepositCheck, isDepositExpired, recordDepositCheck } from "../doma
 import type { Deposit } from "../domain/deposit.js";
 import { attachPayout, deferDebit, deferPayout, markPayoutRequested, recordPayoutAttempt } from "../domain/withdrawal.js";
 import type { Withdrawal } from "../domain/withdrawal.js";
-import { attachSession, depositVerdictOf, reconcileDelayMs, requestCheckoutSession, settleDeposit } from "./deposits.js";
+import { attachSession, depositVerdictOf, reconcileDelayMs, requestCheckoutSession, sessionOf, settleDeposit } from "./deposits.js";
 import type { DepositVerdict } from "./deposits.js";
 import { PaymentProviderRejected, PaymentProviderUnavailable, guardDomain } from "./errors.js";
 import type { Caller, PaymentsDeps, ProviderPayout, TenantRepositories } from "./ports.js";
 import { addMs, backoffMs, inCorrelationOf } from "./support.js";
-import { payoutVerdictOf, settleWithdrawal, storeDebitOutcome } from "./withdrawals.js";
+import { payoutOf, payoutVerdictOf, settleWithdrawal, storeDebitOutcome } from "./withdrawals.js";
 import type { PayoutVerdict } from "./withdrawals.js";
 
 // The saga's background jobs, plain functions over the ports; src/adapters/jobs/job-runner.ts runs them in a loop.
@@ -30,6 +30,12 @@ export const PAYOUT_POLL_MS = 10_000;
 export const PAYOUT_ALERT_ATTEMPTS = 60;
 /** The same for a debit, which is repeated once a minute: a role or a secret that is missing at trading never mends by itself. */
 export const DEBIT_ALERT_ATTEMPTS = 10;
+/** The same for the check of a deposit, about an hour of failures: its user may have paid and waits for the credits. */
+export const DEPOSIT_ALERT_ATTEMPTS = 20;
+/** A payout and a refund take seconds. After this long one got stuck at the provider or lost on the way to trading. */
+export const WAITING_ALERT_MS = 3_600_000;
+/** How often such a one is named: once in the window of the alert. */
+const WAITING_REPORT_EVERY_MS = 24 * 3_600_000;
 /** Waits after a provider failure: 5 s, doubling up to 5 minutes. */
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 300_000;
@@ -138,7 +144,10 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
       return;
     }
     const session = await deps.provider.getCheckoutSession(deposit.providerSessionId);
-    const verdict = session === null ? ({ to: "failed", reason: "expired" } as const) : depositVerdictOf(session.status);
+    const verdict = session === null ? ({ to: "failed", reason: "expired" } as const) : depositVerdictOf(sessionOf(deposit, session).status);
+    if (session === null) {
+      deps.logger.error({ needsPerson: true, depositId: deposit.id, sessionId: deposit.providerSessionId }, "The provider no longer knows a checkout session: the deposit counts as expired, although it may have been paid");
+    }
     if (verdict !== null) {
       await settle(verdict);
       return;
@@ -154,6 +163,9 @@ async function checkDeposit(deps: PaymentsDeps, deposit: Deposit): Promise<void>
     if (!isProviderFailure(error)) throw error;
     deps.logger.warn({ err: error, depositId: deposit.id }, "The payment provider failed a deposit check; it is tried again later");
     await onPendingDeposit(deps, deposit, async (repos, current, now) => {
+      if (current.checkAttempts + 1 >= DEPOSIT_ALERT_ATTEMPTS) {
+        deps.logger.error({ needsPerson: true, depositId: current.id, attempts: current.checkAttempts + 1 }, "A deposit check keeps failing; the deposit stays pending although it may be paid: this needs a look");
+      }
       const at = addMs(now, backoffMs(current.checkAttempts, RETRY_BASE_MS, RETRY_MAX_MS));
       await repos.deposits.save(guardDomain(() => recordDepositCheck(current, { at, error: reasonOf(error) }, now)));
     });
@@ -181,7 +193,7 @@ export function retryDebits(deps: PaymentsDeps, batchSize: number, stopped = nev
       if (outcome.kind !== "unknown" && outcome.kind !== "not_sent") {
         deps.logger.info(fields, "A debit was repeated");
       } else if (after.debitAttempts >= DEBIT_ALERT_ATTEMPTS) {
-        deps.logger.error({ ...fields, reason: outcome.reason }, "A debit keeps failing and its withdrawal stays requested: this needs a look");
+        deps.logger.error({ needsPerson: true, ...fields, reason: outcome.reason }, "A debit keeps failing and its withdrawal stays requested: this needs a look");
       } else {
         deps.logger.warn({ ...fields, reason: outcome.reason }, "A debit was repeated without a result");
       }
@@ -248,7 +260,7 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
   const later = (error: unknown) =>
     onDebitedWithdrawal(deps, withdrawal, async (repos, current, now) => {
       if (current.payoutAttempts + 1 >= PAYOUT_ALERT_ATTEMPTS) {
-        deps.logger.error({ withdrawalId: current.id, attempts: current.payoutAttempts + 1 }, "A payout step keeps failing; the credits stay debited and the job keeps trying: this needs a look");
+        deps.logger.error({ needsPerson: true, withdrawalId: current.id, attempts: current.payoutAttempts + 1 }, "A payout step keeps failing; the credits stay debited and the job keeps trying: this needs a look");
       }
       const at = addMs(now, backoffMs(current.payoutAttempts, RETRY_BASE_MS, RETRY_MAX_MS));
       await repos.withdrawals.save(guardDomain(() => recordPayoutAttempt(current, { at, error: reasonOf(error) }, now)));
@@ -257,7 +269,7 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
   if (withdrawal.providerPayoutId === null) {
     let payout: ProviderPayout;
     try {
-      payout = await deps.provider.createPayout({ withdrawalId: withdrawal.id, tenantId: withdrawal.tenantId, userId: withdrawal.userId, amount: withdrawal.amount });
+      payout = payoutOf(withdrawal, await deps.provider.createPayout({ withdrawalId: withdrawal.id, tenantId: withdrawal.tenantId, userId: withdrawal.userId, amount: withdrawal.amount }));
     } catch (error) {
       // No create of this payout can have passed, so the withdrawal can fail.
       if (refusesPayout(error)) {
@@ -277,10 +289,11 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
 
   let payout: ProviderPayout | null;
   try {
-    payout = await deps.provider.getPayout(withdrawal.providerPayoutId);
+    const known = await deps.provider.getPayout(withdrawal.providerPayoutId);
+    payout = known && payoutOf(withdrawal, known);
   } catch (error) {
     if (!isProviderFailure(error)) throw error;
-    deps.logger.warn({ err: error, withdrawalId: withdrawal.id }, "The payment provider did not answer a payout check");
+    deps.logger.warn({ err: error, withdrawalId: withdrawal.id }, "The payment provider gave no answer to a payout check that counts");
     await later(error);
     return;
   }
@@ -288,8 +301,36 @@ async function payoutStep(deps: PaymentsDeps, withdrawal: Withdrawal): Promise<v
     await apply(payout);
     return;
   }
-  deps.logger.error({ withdrawalId: withdrawal.id, payoutId: withdrawal.providerPayoutId }, "The provider no longer knows the payout: it is lost and counts as failed");
+  deps.logger.error({ needsPerson: true, withdrawalId: withdrawal.id, payoutId: withdrawal.providerPayoutId }, "The provider no longer knows the payout: it is lost and counts as failed");
   await onDebitedWithdrawal(deps, withdrawal, (repos, current, now) => settle(repos, current, { to: "failed", reason: "payout_lost" }, now).then(() => undefined));
+}
+
+/**
+ * Calls a person for every withdrawal whose credits are taken and that got neither its money nor its refund for an hour.
+ * The steps that fail count their attempts; a payout that stays pending and a refund that never comes fail at nothing.
+ * Names at most `limit` of each tenant and says when there are more; returns how many it named. A tenant in `lookedAt`
+ * is left out for a day after its last look, but not after one that failed.
+ */
+export async function reportWaitingWithdrawals(deps: Pick<PaymentsDeps, "store" | "clock" | "logger">, limit: number, lookedAt = new Map<string, number>()): Promise<number> {
+  const now = deps.clock.now();
+  const before = addMs(now, -WAITING_ALERT_MS);
+  let waiting = 0;
+  for (const tenantId of await deps.store.repositories.tenants.list()) {
+    if (now.getTime() - (lookedAt.get(tenantId) ?? Number.NEGATIVE_INFINITY) < WAITING_REPORT_EVERY_MS) continue;
+    try {
+      const found = await deps.store.tenantTransaction(tenantId, (repos) => repos.withdrawals.listWaiting(before, limit + 1));
+      lookedAt.set(tenantId, now.getTime());
+      for (const { id, status, createdAt } of found.slice(0, limit)) {
+        waiting += 1;
+        const what = status === "failed" ? "A failed withdrawal was never refunded: its credits are gone until trading gives them back" : "A payout is not settled: the credits are taken, and the provider has not paid yet";
+        deps.logger.error({ needsPerson: true, tenantId, withdrawalId: id, createdAt: createdAt.toISOString() }, what);
+      }
+      if (found.length > limit) deps.logger.error({ needsPerson: true, tenantId, named: limit }, "More withdrawals of this tenant wait like the ones named");
+    } catch (error) {
+      deps.logger.warn({ err: error, tenantId }, "The waiting withdrawals of a tenant could not be looked through");
+    }
+  }
+  return waiting;
 }
 
 /** One pass of every job; a count at the batch size means more may be waiting. */

@@ -1,11 +1,11 @@
 import { attachCheckoutSession } from "../domain/deposit.js";
 import { isUuid } from "../domain/ids.js";
 import { attachPayout } from "../domain/withdrawal.js";
-import { depositVerdictOf, settleDeposit } from "./deposits.js";
+import { depositVerdictOf, isSessionOf, settleDeposit } from "./deposits.js";
 import { guardDomain } from "./errors.js";
 import type { Caller, PaymentsDeps, ProviderCheckoutSession, ProviderPayout, TenantRepositories } from "./ports.js";
 import { providerUnavailable } from "./support.js";
-import { payoutVerdictOf, settleWithdrawal } from "./withdrawals.js";
+import { isPayoutOf, payoutVerdictOf, settleWithdrawal } from "./withdrawals.js";
 
 // The provider's webhook, for deposits and payouts. An event only says which object changed: the object is read back
 // from the provider and the state it has now decides, so a repeated, late or reordered event changes nothing. The ids
@@ -80,16 +80,15 @@ interface Settling {
 
 async function onCheckoutSession({ repos, deps, recordId, eventId, trigger, now }: Settling, session: ProviderCheckoutSession): Promise<WebhookOutcome> {
   const deposit = await repos.deposits.get(recordId, { forUpdate: true });
-  const sessionOfOther = deposit !== null && deposit.providerSessionId !== null && deposit.providerSessionId !== session.id;
-  if (deposit === null || sessionOfOther || deposit.amount !== session.amount) {
-    deps.logger.error({ eventId, depositId: recordId }, "A checkout session does not match the deposit it names");
+  if (deposit === null || !isSessionOf(deposit, session)) {
+    deps.logger.error({ needsPerson: true, eventId, depositId: recordId }, "A checkout session does not match the deposit it names");
     return "ignored";
   }
   const verdict = depositVerdictOf(session.status);
   if (verdict === null) return "ignored";
   if (deposit.status !== "pending") {
     if (deposit.status === "failed" && verdict.to === "succeeded") {
-      deps.logger.error({ eventId, depositId: deposit.id, reason: deposit.failureReason }, "A failed deposit was paid after all: someone has to decide by hand");
+      deps.logger.error({ needsPerson: true, eventId, depositId: deposit.id, reason: deposit.failureReason }, "A failed deposit was paid after all: someone has to decide by hand");
     }
     return "ignored";
   }
@@ -101,16 +100,15 @@ async function onCheckoutSession({ repos, deps, recordId, eventId, trigger, now 
 
 async function onPayout({ repos, deps, recordId, eventId, trigger, now }: Settling, payout: ProviderPayout): Promise<WebhookOutcome> {
   const withdrawal = await repos.withdrawals.get(recordId, { forUpdate: true });
-  const payoutOfOther = withdrawal !== null && withdrawal.providerPayoutId !== null && withdrawal.providerPayoutId !== payout.id;
-  if (withdrawal === null || payoutOfOther || withdrawal.amount !== payout.amount || withdrawal.userId !== payout.destination) {
-    deps.logger.error({ eventId, withdrawalId: recordId }, "A payout does not match the withdrawal it names");
+  if (withdrawal === null || !isPayoutOf(withdrawal, payout)) {
+    deps.logger.error({ needsPerson: true, eventId, withdrawalId: recordId }, "A payout does not match the withdrawal it names");
     return "ignored";
   }
   const verdict = payoutVerdictOf(payout.status);
   if (verdict === null) return "ignored";
   if (withdrawal.status !== "debited") {
     if ((withdrawal.status === "failed" || withdrawal.status === "refunded") && verdict.to === "paid_out") {
-      deps.logger.error({ eventId, withdrawalId: withdrawal.id, status: withdrawal.status }, "A payout was paid for a failed withdrawal: the user may be paid twice, someone has to decide by hand");
+      deps.logger.error({ needsPerson: true, eventId, withdrawalId: withdrawal.id, status: withdrawal.status }, "A payout was paid for a failed withdrawal: the user may be paid twice, someone has to decide by hand");
     }
     return "ignored";
   }

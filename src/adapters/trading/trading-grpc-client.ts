@@ -68,21 +68,19 @@ const TEMPORARY: ReadonlySet<status> = new Set([
   status.UNKNOWN,
 ]);
 
-/** A call that ended with another status than OK. `problem` is trading's own code for it; the library's statuses have none. */
+/** A call that ended with another status than OK. Trading's answers have a `problem`, the library's own statuses have none. */
 class UnexpectedGrpcStatus extends FailedCall {
   readonly status: status;
   /** The status by name, for the traces. */
   readonly code: string;
-  readonly problem: string | null;
 
   constructor({ code, details, metadata }: ServiceError) {
     const trailer = (name: string): string | null => metadata.get(name)[0]?.toString() ?? null;
     const problem = trailer("chance-problem-code");
-    super(`${status[code]}${problem === null ? "" : ` ${problem}`}: ${details.slice(0, 200)}`, TEMPORARY.has(code), retryAfterMs({ get: trailer }));
+    super(`${status[code]}${problem === null ? "" : ` ${problem}`}: ${details.slice(0, 200)}`, TEMPORARY.has(code), retryAfterMs({ get: trailer }), problem);
     this.name = "UnexpectedGrpcStatus";
     this.status = code;
     this.code = status[code];
-    this.problem = problem;
   }
 }
 

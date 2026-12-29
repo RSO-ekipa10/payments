@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Deposit } from "../../src/domain/deposit.js";
+import { markRefunded } from "../../src/domain/withdrawal.js";
 import { createDeposit } from "../../src/usecases/deposits.js";
 import { PaymentProviderKeyReused, PaymentProviderRejected, PaymentProviderUnavailable } from "../../src/usecases/errors.js";
-import { DEBIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, checkDeposits, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
+import { DEBIT_ALERT_ATTEMPTS, DEPOSIT_ALERT_ATTEMPTS, PAYOUT_ALERT_ATTEMPTS, PAYOUT_POLL_MS, WAITING_ALERT_MS, checkDeposits, reportWaitingWithdrawals, retryDebits, runDueWork, sendPayouts } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, requestWithdrawal } from "../../src/usecases/withdrawals.js";
 import { TENANT_A, TENANT_B, tenantCaller } from "../support/harness.js";
 import { setupSaga } from "../support/saga.js";
@@ -54,6 +55,23 @@ describe("checkDeposits", () => {
     expect(saga.outbox()[0]?.payload).toMatchObject({ type: "si.chance.payments.DepositSucceeded.v1", correlationid: tenantCaller().correlationId, causationid: "deposit-check" });
   });
 
+  it("credits nothing for a paid session of another amount, and settles once the provider answers for the deposit", async () => {
+    const saga = await setupSaga();
+    const deposit = await pendingDeposit(saga, 1500);
+    saga.provider.pay(deposit.providerSessionId!);
+    const read = saga.provider.getCheckoutSession.bind(saga.provider);
+    saga.provider.getCheckoutSession = async (id) => ({ ...(await read(id))!, amount: 15 });
+    saga.clock.advanceMs(MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits()[0]).toMatchObject({ status: "pending", checkAttempts: 1, lastError: expect.stringContaining("does not match") });
+    expect(types(saga)).toEqual([]);
+
+    saga.provider.getCheckoutSession = read;
+    saga.clock.advanceMs(MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits()[0]).toMatchObject({ status: "succeeded" });
+  });
+
   it("names the job as the correlation of a deposit stored without the request's", async () => {
     const saga = await setupSaga();
     const deposit = await pendingDeposit(saga);
@@ -67,10 +85,10 @@ describe("checkDeposits", () => {
   });
 
   it.each([
-    ["declined", (saga: Saga, sessionId: string) => saga.provider.decline(sessionId)],
-    ["expired", (saga: Saga, sessionId: string) => saga.provider.expire(sessionId)],
-    ["expired", (saga: Saga) => saga.provider.restart()],
-  ])("fails a deposit as %s when its session reads back so, or the provider forgot it", async (reason, act) => {
+    ["declined", "nobody", (saga: Saga, sessionId: string) => saga.provider.decline(sessionId)],
+    ["expired", "nobody", (saga: Saga, sessionId: string) => saga.provider.expire(sessionId)],
+    ["expired", "a person", (saga: Saga) => saga.provider.restart()],
+  ])("fails a deposit as %s and calls %s when its session reads back so, or the provider forgot it", async (reason, called, act) => {
     const saga = await setupSaga();
     const deposit = await pendingDeposit(saga);
     act(saga, deposit.providerSessionId!);
@@ -80,6 +98,8 @@ describe("checkDeposits", () => {
 
     expect(saga.deposits()[0]).toMatchObject({ status: "failed", failureReason: reason });
     expect(types(saga)).toEqual(["DepositFailed"]);
+    const line = expect.objectContaining({ needsPerson: true, depositId: deposit.id, sessionId: deposit.providerSessionId });
+    expect(errorLines(saga).map(({ fields }) => fields)).toEqual(called === "nobody" ? [] : [line]);
   });
 
   it("keeps an open session's deposit pending and looks again after 2, 5, 10, then every 20 minutes", async () => {
@@ -263,12 +283,53 @@ describe("a debit that never gets a result", () => {
     expect(lines).toHaveLength(tries);
     expect(JSON.stringify(lines[0])).toContain("PERMISSION_DENIED");
     expect(errorLines(saga).length).toBeGreaterThanOrEqual(2);
+    for (const { fields } of errorLines(saga)) expect(fields).toMatchObject({ needsPerson: true, withdrawalId: saga.withdrawals()[0]?.id });
     expect(lines.at(-1)?.level).toBe("error");
     expect(lines[0]?.level).toBe("warn");
   });
 });
 
+describe("a deposit check that keeps failing", () => {
+  it("leaves the deposit pending, and calls for a look after many tries: it may be paid", async () => {
+    const saga = await setupSaga();
+    const deposit = await pendingDeposit(saga);
+    saga.provider.pay(deposit.providerSessionId!);
+    const tries = DEPOSIT_ALERT_ATTEMPTS + 1;
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      saga.provider.failNext(new PaymentProviderRejected(401, "unauthorized", "refused"));
+      saga.clock.advanceMs(saga.deposits()[0]!.nextCheckAt!.getTime() - saga.clock.now().getTime());
+      expect(await checkDeposits(saga.deps, BATCH)).toBe(1);
+    }
+
+    expect(saga.deposits()[0]).toMatchObject({ status: "pending", checkAttempts: tries });
+    expect(errorLines(saga).map((line) => line.fields)).toEqual([
+      expect.objectContaining({ needsPerson: true, depositId: deposit.id, attempts: DEPOSIT_ALERT_ATTEMPTS }),
+      expect.objectContaining({ needsPerson: true, depositId: deposit.id, attempts: tries }),
+    ]);
+
+    saga.clock.advanceMs(5 * MINUTE);
+    await checkDeposits(saga.deps, BATCH);
+    expect(saga.deposits()[0]).toMatchObject({ status: "succeeded" });
+  });
+});
+
 describe("a shutdown in the middle of a pass", () => {
+  it("claims nothing in the tenants that are left, so another instance can take their rows at once", async () => {
+    const saga = await setupSaga();
+    for (const tenant of [TENANT_A, TENANT_B]) await createDeposit(saga.deps, tenantCaller("user-1", tenant), { idempotencyKey: "k", amount: 100 });
+    saga.clock.advanceMs(MINUTE);
+    let stopped = false;
+    const get = saga.provider.getCheckoutSession.bind(saga.provider);
+    saga.provider.getCheckoutSession = (id) => {
+      stopped = true;
+      return get(id);
+    };
+
+    expect(await checkDeposits(saga.deps, BATCH, () => stopped)).toBe(1);
+    stopped = false;
+    expect(await checkDeposits(saga.deps, BATCH)).toBe(1);
+  });
+
   it("ends after the row in hand, in every tenant and every job", async () => {
     const saga = await setupSaga();
     for (let i = 0; i < 3; i += 1) await debitedWithdrawal(saga);
@@ -444,6 +505,30 @@ describe("sendPayouts", () => {
     expect(keysSent).toEqual(Array.from({ length: 9 }, () => id));
   });
 
+  it("ends nothing by an answer about another payout, whether it was made or read back, and goes on asking", async () => {
+    const saga = await setupSaga();
+    await debitedWithdrawal(saga);
+    const { createPayout, getPayout } = { createPayout: saga.provider.createPayout.bind(saga.provider), getPayout: saga.provider.getPayout.bind(saga.provider) };
+    saga.provider.createPayout = async (input) => ({ ...(await createPayout(input)), destination: "somebody-else" });
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", providerPayoutId: null, payoutAttempts: 1, lastError: expect.stringContaining("does not match") });
+
+    saga.provider.createPayout = createPayout;
+    saga.clock.advanceMs(5000);
+    await sendPayouts(saga.deps, BATCH);
+    saga.provider.settlePayouts();
+    saga.provider.getPayout = async (id) => ({ ...(await getPayout(id))!, amount: 1 });
+    saga.clock.advanceMs(PAYOUT_POLL_MS);
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited", lastError: expect.stringContaining("does not match") });
+    expect(types(saga)).toEqual([]);
+
+    saga.provider.getPayout = getPayout;
+    saga.clock.advanceMs(MINUTE);
+    await sendPayouts(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "paid_out" });
+  });
+
   it("treats a payout the provider forgot as lost: failed, payout_lost", async () => {
     const saga = await setupSaga();
     await debitedWithdrawal(saga);
@@ -454,6 +539,7 @@ describe("sendPayouts", () => {
     await sendPayouts(saga.deps, BATCH);
 
     expect(saga.withdrawals()[0]).toMatchObject({ status: "failed", reason: "payout_lost" });
+    expect(errorLines(saga).map(({ fields }) => fields)).toEqual([expect.objectContaining({ needsPerson: true, withdrawalId: saga.withdrawals()[0]?.id })]);
   });
 
   it.each([401, 403, 404, 409, 415])("does not refund a payout that was paid but whose answer got lost, when the repeat is refused with %s", async (status) => {
@@ -504,6 +590,7 @@ describe("sendPayouts", () => {
     expect(saga.provider.payouts()).toHaveLength(1);
     expect(types(saga)).toEqual([]);
     expect(errorLines(saga)).toHaveLength(6);
+    for (const { fields } of errorLines(saga)) expect(fields).toMatchObject({ needsPerson: true, withdrawalId: saga.withdrawals()[0]?.id });
   });
 
   it("keeps reading a payout that exists while the provider is down, and only waits", async () => {
@@ -524,6 +611,91 @@ describe("sendPayouts", () => {
 
     expect((await Promise.all([sendPayouts(saga.deps, BATCH), sendPayouts(saga.deps, BATCH)])).sort()).toEqual([0, 1]);
     expect(saga.provider.calls).toEqual(["createPayout"]);
+  });
+});
+
+describe("reportWaitingWithdrawals", () => {
+  it("calls a person for a failed withdrawal that nobody refunded within an hour, and for no paid one", async () => {
+    const saga = await setupSaga();
+    const { id } = await debitedWithdrawal(saga);
+    saga.settings.payoutsFail = true;
+    await sendPayouts(saga.deps, BATCH);
+    saga.settings.payoutsFail = false;
+    await debitedWithdrawal(saga);
+    await sendPayouts(saga.deps, BATCH);
+    saga.provider.settlePayouts();
+    saga.clock.advanceMs(PAYOUT_POLL_MS);
+    await sendPayouts(saga.deps, BATCH);
+    saga.clock.advanceMs(WAITING_ALERT_MS - PAYOUT_POLL_MS);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+
+    saga.clock.advanceMs(1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
+    expect(errorLines(saga).map((line) => line.fields)).toEqual([expect.objectContaining({ needsPerson: true, tenantId: TENANT_A, withdrawalId: id })]);
+
+    await saga.store.tenantTransaction(TENANT_A, async (repos) => repos.withdrawals.save(markRefunded((await repos.withdrawals.get(id))!, saga.clock.now())));
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+  });
+
+  it("calls one for a payout that the provider keeps pending, however often it was looked at", async () => {
+    const saga = await setupSaga();
+    const { id } = await debitedWithdrawal(saga);
+    for (let looks = 0; looks < 3; looks += 1) {
+      await sendPayouts(saga.deps, BATCH);
+      expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+      saga.clock.advanceMs(WAITING_ALERT_MS / 3);
+    }
+    saga.clock.advanceMs(1);
+    await sendPayouts(saga.deps, BATCH);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
+    expect(errorLines(saga)).toEqual([expect.objectContaining({ message: expect.stringContaining("not settled"), fields: expect.objectContaining({ needsPerson: true, withdrawalId: id }) })]);
+  });
+
+  it("counts the hour of a payout from when it was asked for, not from the request", async () => {
+    const saga = await setupSaga();
+    saga.trading.answerNext({ kind: "unknown", reason: "timeout" });
+    await debitedWithdrawal(saga);
+    saga.clock.advanceMs(2 * WAITING_ALERT_MS);
+    await runDueWork(saga.deps, BATCH);
+    expect(saga.withdrawals()[0]).toMatchObject({ status: "debited" });
+
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(0);
+    saga.clock.advanceMs(WAITING_ALERT_MS + 1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH)).toBe(1);
+  });
+
+  it("names as many as it may and says that there are more", async () => {
+    const saga = await setupSaga();
+    saga.settings.payoutsFail = true;
+    for (let n = 0; n < 3; n += 1) await debitedWithdrawal(saga, 10);
+    await sendPayouts(saga.deps, BATCH);
+    saga.clock.advanceMs(WAITING_ALERT_MS + 1);
+
+    expect(await reportWaitingWithdrawals(saga.deps, 2)).toBe(2);
+    expect(errorLines(saga)).toHaveLength(3);
+    expect(errorLines(saga).at(-1)).toMatchObject({ message: expect.stringContaining("More withdrawals"), fields: { needsPerson: true, tenantId: TENANT_A, named: 2 } });
+    expect(await reportWaitingWithdrawals(saga.deps, 3)).toBe(3);
+    expect(errorLines(saga)).toHaveLength(6);
+  });
+
+  it("goes on with the other tenants when one cannot be read, and leaves only those out that it has read today", async () => {
+    const saga = await setupSaga();
+    await debitedWithdrawal(saga);
+    saga.settings.payoutsFail = true;
+    await sendPayouts(saga.deps, BATCH);
+    saga.clock.advanceMs(WAITING_ALERT_MS + 1);
+    const list = saga.store.repositories.tenants.list.bind(saga.store.repositories.tenants);
+    const missing = "018f3c1e-7a00-7000-8000-0000000000cc";
+    saga.store.repositories.tenants.list = async () => [missing, ...(await list())];
+    const lookedAt = new Map<string, number>();
+
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH, lookedAt)).toBe(1);
+    expect(lookedAt.has(TENANT_A)).toBe(true);
+    expect(lookedAt.has(missing)).toBe(false);
+    saga.clock.advanceMs(24 * 60 * MINUTE - 1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH, lookedAt)).toBe(0);
+    saga.clock.advanceMs(1);
+    expect(await reportWaitingWithdrawals(saga.deps, BATCH, lookedAt)).toBe(1);
   });
 });
 

@@ -88,7 +88,7 @@ describe("TenantCreated", () => {
 describe("WithdrawalRefunded", () => {
   const data = { withdrawalId: WITHDRAWAL.toUpperCase(), userId: "user-1", amount: 900 };
 
-  it("gives the withdrawal (in lower case), the user and the amount, as its proposed schema has them", () => {
+  it("gives the withdrawal (in lower case), the user and the amount, as its schema has them", () => {
     expect(parseWithdrawalRefunded(received(data))).toEqual({ withdrawalId: WITHDRAWAL, userId: "user-1", amount: 900 });
     expect(eventErrors("WithdrawalRefundedEvent", envelope({ type: "si.chance.trading.WithdrawalRefunded.v1", data: { ...data, withdrawalId: WITHDRAWAL } }))).toEqual([]);
   });

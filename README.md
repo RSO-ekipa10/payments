@@ -4,8 +4,8 @@ The payments service of **Chance**: deposits and withdrawals of credits through 
 withdrawal saga with its refund. It starts from the tenants service's template: the same layout and tooling, token
 checks, RFC 9457 errors, health probes, and Clean Architecture layers that ESLint enforces.
 
-The contracts come first and are in [`contracts/`](contracts/README.md): the API, the events, and two proposals for the
-owner of trading.
+The contracts come first and are in [`contracts/`](contracts/README.md): the API, the events, and what payments
+needs from trading.
 
 ## Money
 
@@ -38,6 +38,11 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - It answers `409` `too_many_open_deposits`, and stores nothing, while the user has 5 deposits that are not paid yet, or
   the organization 200. Each keeps a session open at the provider, which has room for a certain number of them; without
   the limit one user could take them all, and nobody could pay in any more.
+- Both `POST`s answer `429` with `Retry-After`, and store nothing, once the user has made 50 deposits (or withdrawals) in
+  the last 24 hours, or the organization 500: `too_many_deposits`, `too_many_withdrawals`. Those that ended count too,
+  and so do rejected withdrawals: each is a row here and at trading, and most are an event that the stream keeps for 30
+  days. It has room for a certain number, and when it is full nobody's deposit is credited any more. A withdrawal that
+  could not be sent to trading is neither, so it counts for one hour only: a short outage uses up nobody's day.
 - `POST /v1/withdrawals` answers `202` once the withdrawal is stored and trading was asked (debited, or no final
   answer yet), `409` `insufficient_credits`, or `503` `trading_unavailable` with `Retry-After` when nothing could be
   sent to trading. A rejection names the stored withdrawal (`withdrawalId`, `Location`) and is final: the same key
@@ -59,7 +64,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
   nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. The
   deposit or withdrawal may have been stored all the same, so repeat the `POST` with the same `Idempotency-Key`, never
-  with a new one. The jobs go on with what was stored.
+  with a new one. The jobs go on with what was stored. One of two transactions that wait for each other, which PostgreSQL
+  ends, is answered in the same way.
 - `503` `overloaded` with `Retry-After`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. Nothing was stored or sent, and the provider sends a refused webhook again. A request
   counts from the moment its body has arrived, so a client that never sends one holds no place. The probes are never
@@ -76,7 +82,8 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
 - If that webhook is lost, a background job reads the session back itself. It looks after 1, 2, 5 and 10 minutes,
   then every 20, and just after the session's own end when that comes first.
 - A completed session always wins. Declined or expired fails the deposit, and so does a session the provider no
-  longer knows. An open session keeps it pending, whatever payments' own clock says.
+  longer knows, with a line for a person: nobody can say any more whether it was paid. An open session keeps the deposit
+  pending, whatever payments' own clock says.
 - A deposit whose request never reached the provider gets its session from the job (same Idempotency-Key). If it
   still has none after 30 minutes, it fails with `provider_unavailable`: the buyer never had a link.
 
@@ -93,10 +100,17 @@ from that token only. Another user's or tenant's deposit or withdrawal is a `404
   after 5 s, then twice as long each time up to 5 minutes, always with the same Idempotency-Key. The user has no error,
   only a later payout.
 - A payout whose create may have reached the provider is never given up, only retried, with an error line after many
-  tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails.
+  tries: failing it could pay the user twice. A payout the provider no longer knows counts as lost and fails; only the
+  provider's own `payout_not_found` says so, not any `404` on the way there.
+- Once a day it logs the withdrawals that have had neither their money nor their refund for over an hour, for a person
+  (`needsPerson`): a payout that the provider keeps `pending`, or a refund whose event got lost between here and trading,
+  fails at nothing and would otherwise cost the user the credits without a trace. The first look comes ten minutes after a
+  start, when what only waited for this service has been paid; one that fails is repeated after ten minutes. It names up
+  to 100 of an organization and says when there are more.
 
 Every job claims its rows under a short lease (`FOR UPDATE SKIP LOCKED`), calls out with no transaction open, and
-stores the result only if nothing else got there first, so replicas never act twice.
+stores the result only if nothing else got there first. Two replicas can still ask for the same thing, when a batch takes
+longer than its lease; every call carries the id, so that changes nothing.
 
 **Failing payouts on purpose.** The runtime key `FORCE_PAYOUT_FAILURE` (ADR-037) makes payments decline a new payout
 itself, before the provider hears of it (reason `forced`), to show the compensation on demand. It never applies to a
@@ -211,9 +225,8 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 | consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
 | consumes | `WithdrawalRefunded`: the failed withdrawal becomes `refunded` | `TRADING`, subject `chance.trading.WithdrawalRefunded.<tenantId>` |
 
-The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) began as
-proposals to trading's owner, who has built both. The tests here run against a fake trading that does exactly what they
-say.
+The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) were
+written down here and built by trading. The tests here run against a fake trading that does exactly what they say.
 
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
@@ -240,7 +253,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry, exchange rates) and each tenant's (deposits, withdrawals) |
-| `contracts` | OpenAPI, AsyncAPI, the two proposals and the copy of trading's proto; contract tests hold the code to them |
+| `contracts` | OpenAPI, AsyncAPI, the debit over REST and the copy of trading's proto; contract tests hold the code to them |
 | `helm`, `Dockerfile`, `compose.yaml`, `.github` | Delivery and the local run |
 | `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |
 
@@ -275,6 +288,7 @@ infrastructure ones out; it then keeps data in memory and logs events.
 | `MAX_REQUESTS_IN_FLIGHT` | no | Requests in progress at the same time; one more is refused (100; 1 to 10000) |
 | `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | no | How many of those may belong to one organization; one more is answered `429` (half of them; 1 to `MAX_REQUESTS_IN_FLIGHT`) |
 | `MAX_OPEN_DEPOSITS_PER_USER`, `MAX_OPEN_DEPOSITS_PER_TENANT` | no | How many deposits of one user and of one organization may wait for their payment at the same time (5 and 200; 1 to 1000 and 1 to 10000) |
+| `MAX_PER_DAY_PER_USER`, `MAX_PER_DAY_PER_TENANT` | no | How many deposits, and as many withdrawals, one user and one organization may make in 24 hours (50 and 500; 1 to 100000 and 1 to 1000000) |
 | `MAX_EVENT_LOOP_DELAY_MS` | no | The mean event-loop delay of the last second above which every request but a probe is refused (500; 20 to 10000) |
 | `NATS_URL` | no | NATS server with JetStream |
 | `PROVIDER_BASE_URL` | no | The payment provider's API, e.g. `http://payment-provider:8080`. Set, it needs the two below; `APP_ENV=local` without it uses an in-memory provider |
@@ -484,6 +498,13 @@ service of the platform.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
   `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. `networkPolicy.egress.traces` names the namespace and the port of the
   store, which may need a rule of its own that lets this namespace in.
+
+## Lines that need a person
+
+`needsPerson: true` stands in every error line about something the service will not repair by itself: a payment that does not
+fit its deposit or withdrawal, a payout that may have been paid twice, a payout or a checkout session that the provider has
+lost, credits given back for a withdrawal that is not `failed` here, a debit, a payout or the check of a deposit that keeps failing, an event that is dropped or has failed for an hour, a schema that is gone. Such
+a line may come only once, so one is enough for an alert.
 
 ## Run and test
 

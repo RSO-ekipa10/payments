@@ -563,6 +563,29 @@ describe("the running service while its neighbours fail", () => {
     expect(logged("The payment provider failed a deposit check; it is tried again later")).toHaveLength(1);
   });
 
+  it("takes no more events once it stops, however long a job still waits: they are another instance's by then", async () => {
+    stopTheClock();
+    const [provider, broker] = [await paymentProvider(), await runningBroker()];
+    provider.state = "down";
+    const { stop, deposit } = await start({ ...provider.settings, ...broker.settings, OUTGOING_ATTEMPTS: "1", PROVIDER_TIMEOUT_MS: "9000" });
+    await broker.found();
+    expect(await deposit("waiting")).toMatchObject({ status: 503 });
+    provider.state = "silent";
+    later(61_000);
+    await vi.waitFor(() => expect(provider.received).toHaveLength(2), PATIENT);
+
+    const stopped = stop();
+    cleanups.pop();
+    await vi.waitFor(() => expect(broker.names.length - broker.open).toBeGreaterThan(0), PATIENT);
+    broker.publish("TRADING", `chance.trading.WithdrawalRefunded.${TENANT_A}`, {});
+    await pause(300);
+    expect(exits).toEqual([]);
+    expect(broker.verdicts).toEqual([]);
+
+    await provider.stop();
+    await stopped;
+  });
+
   it("keeps the gRPC connection to trading until the job has the answer to its debit, and closes it then", async () => {
     stopTheClock();
     const [debits, tokens] = [await grpcTrading(), await tokenEndpoint()];
@@ -589,6 +612,16 @@ describe("the running service while its neighbours fail", () => {
     await stopped;
     expect(logged("A debit was repeated")).toEqual([expect.objectContaining({ outcome: "debited" })]);
     await vi.waitFor(() => expect(wire.open).toBe(0), PATIENT);
+  });
+
+  it.each([
+    ["MAX_OPEN_DEPOSITS_PER_USER", 409, "too_many_open_deposits"],
+    ["MAX_PER_DAY_PER_USER", 429, "too_many_deposits"],
+  ])("keeps to %s as it was set", async (name, status, code) => {
+    const provider = await paymentProvider();
+    const { deposit } = await start({ ...provider.settings, [name]: "1" });
+    expect(await deposit("first")).toMatchObject({ status: "pending" });
+    expect(await deposit("second")).toMatchObject({ status, code });
   });
 
   it("pauses new deposits when the mounted file switches them off, without a restart, and ends the ones that had begun", async () => {

@@ -1,7 +1,7 @@
 import type { DebitOutcome, DebitRequest, Trading } from "../../usecases/ports.js";
 
 /**
- * Trading's debit in memory, as the proposal describes it, for APP_ENV=local and the tests: idempotent by withdrawal
+ * Trading's debit in memory, as the contract describes it, for APP_ENV=local and the tests: idempotent by withdrawal
  * id, insufficient when the credits are too few. A user nobody set credits for has `defaultCredits`, plenty by default,
  * so a local run can withdraw. Tests break it on purpose: `answerNext` answers instead of trading without touching a
  * balance, `loseNextAnswers` debits and then reports no answer.

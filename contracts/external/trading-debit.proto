@@ -20,8 +20,12 @@
 //   UNAUTHENTICATED      unauthorized                    401   no: no valid token
 //   PERMISSION_DENIED    forbidden                       403   no: not the client `payments`
 //   UNAVAILABLE          concurrent_update,              503   no: repeat after retry-after seconds
-//                        identity_provider_unavailable
+//                        identity_provider_unavailable,
+//                        database_unavailable
 //   INTERNAL             internal_error                  500   no
+//
+// After database_unavailable it is not known whether the credits were taken: the answer to the commit may be what got
+// lost. It is no refusal. The repeat with the same withdrawal_id gets the result, or debits now if nothing had happened.
 //
 // Every answer of trading has the trailing metadata x-correlation-id, and every error in the table also has
 // chance-problem-code. The gRPC library makes statuses of its own, which have neither of these nor retry-after:

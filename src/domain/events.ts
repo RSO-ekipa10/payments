@@ -9,7 +9,7 @@ export const SUBJECT_PREFIX = "chance.payments";
 /** Published on the stream PAYMENTS. */
 export type EventName = "DepositSucceeded" | "DepositFailed" | "WithdrawalSucceeded" | "WithdrawalFailed";
 
-/** Consumed: TenantCreated from tenants, and WithdrawalRefunded from trading (a proposal to its owner). */
+/** Consumed: TenantCreated from tenants, and WithdrawalRefunded from trading. */
 export const CONSUMED_EVENTS = {
   tenantCreated: { stream: "TENANTS", subjectPrefix: "chance.tenants.TenantCreated", type: "si.chance.tenants.TenantCreated.v1" },
   withdrawalRefunded: { stream: "TRADING", subjectPrefix: "chance.trading.WithdrawalRefunded", type: "si.chance.trading.WithdrawalRefunded.v1" },

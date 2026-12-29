@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deferDebit, markDebited } from "../../src/domain/withdrawal.js";
-import type { DebitOutcome, DebitRequest } from "../../src/usecases/ports.js";
+import type { DebitOutcome, DebitRequest, TenantRepositories } from "../../src/usecases/ports.js";
 import { IdempotencyKeyReused, InsufficientCredits, NotFound, TenantNotReady, TradingUnavailable, ValidationFailed } from "../../src/usecases/errors.js";
 import { retryDebits } from "../../src/usecases/jobs.js";
 import { DEBIT_GRACE_MS, getWithdrawal, requestWithdrawal } from "../../src/usecases/withdrawals.js";
@@ -75,6 +75,69 @@ describe("requestWithdrawal", () => {
     expect(failure).toBeInstanceOf(TradingUnavailable);
     expect(failure).toMatchObject({ code: "trading_unavailable", retryAfterSeconds: 10, withdrawalId: saga.withdrawals()[0]?.id });
     expect(saga.withdrawals()[0]).toMatchObject({ status: "rejected", reason: "trading_unavailable" });
+  });
+
+  it("lets a user ask for fifty withdrawals in a day, the rejected ones included", async () => {
+    const saga = await setupSaga();
+    const withdraw = (key: string, userId = "user-1") => requestWithdrawal(saga.deps, tenantCaller(userId), { idempotencyKey: key, amount: 100 });
+    saga.trading.answerNext({ kind: "insufficient" });
+    await expect(withdraw("rejected")).rejects.toMatchObject({ code: "insufficient_credits" });
+    for (let n = 1; n <= 49; n += 1) await withdraw(`w${n}`);
+
+    await expect(withdraw("w50")).rejects.toMatchObject({ kind: "too_many", code: "too_many_withdrawals", retryAfterSeconds: 86_400 });
+    expect(saga.withdrawals()).toHaveLength(50);
+    expect(saga.trading.requests).toHaveLength(50);
+    await expect(withdraw("w49")).resolves.toMatchObject({ created: false });
+    await expect(withdraw("w50", "user-2")).resolves.toMatchObject({ created: true });
+
+    saga.clock.advanceMs(86_400_000);
+    await expect(withdraw("w50")).resolves.toMatchObject({ created: true });
+  });
+
+  it("forgets after an hour what could not be sent to trading, and nothing else", async () => {
+    const saga = await setupSaga();
+    const deps = { ...saga.deps, perDay: { perUser: 3, perTenant: 500 } };
+    const withdraw = (key: string) => requestWithdrawal(deps, tenantCaller(), { idempotencyKey: key, amount: 100 });
+    await withdraw("sent");
+    for (const key of ["lost-1", "lost-2"]) {
+      saga.trading.answerNext({ kind: "not_sent", reason: "circuit open" });
+      await expect(withdraw(key)).rejects.toMatchObject({ code: "trading_unavailable" });
+    }
+    await expect(withdraw("w1")).rejects.toMatchObject({ code: "too_many_withdrawals", retryAfterSeconds: 3600 });
+
+    saga.clock.advanceMs(3_600_000);
+    await withdraw("w1");
+    await withdraw("w2");
+    await expect(withdraw("w3")).rejects.toMatchObject({ code: "too_many_withdrawals", retryAfterSeconds: 23 * 3600 });
+  });
+
+  it("answers a repeat with its withdrawal when the first request took the last place while the repeat waited", async () => {
+    const saga = await setupSaga();
+    const { store } = saga.deps;
+    const deps = { ...saga.deps, perDay: { perUser: 1, perTenant: 500 } };
+    const first = await requestWithdrawal(deps, tenantCaller(), { idempotencyKey: "twice", amount: 100 });
+    // The repeat looked for its key before the first request committed.
+    const late: typeof store = Object.assign(Object.create(store) as typeof store, {
+      tenantTransaction: <T>(tenantId: string, work: (repos: TenantRepositories) => Promise<T>) =>
+        store.tenantTransaction(tenantId, (repos) => {
+          let looks = 0;
+          const find = (userId: string, key: string) => ((looks += 1) === 1 ? Promise.resolve(null) : repos.withdrawals.findByIdempotencyKey(userId, key));
+          return work({ ...repos, withdrawals: { ...repos.withdrawals, findByIdempotencyKey: find } });
+        }),
+    });
+
+    await expect(requestWithdrawal({ ...deps, store: late }, tenantCaller(), { idempotencyKey: "twice", amount: 100 })).resolves.toMatchObject({ created: false, withdrawal: { id: first.withdrawal.id } });
+    await expect(requestWithdrawal({ ...deps, store: late }, tenantCaller(), { idempotencyKey: "another", amount: 100 })).rejects.toMatchObject({ code: "too_many_withdrawals" });
+    expect(saga.trading.requests).toHaveLength(1);
+  });
+
+  it("limits the withdrawals of a whole organization in a day too", async () => {
+    const saga = await setupSaga();
+    const deps = { ...saga.deps, perDay: { perUser: 30, perTenant: 2 } };
+    const withdraw = (n: number) => requestWithdrawal(deps, tenantCaller(`user-${n}`), { idempotencyKey: "k", amount: 100 });
+    await withdraw(1);
+    await withdraw(2);
+    await expect(withdraw(3)).rejects.toMatchObject({ code: "too_many_withdrawals", message: expect.stringContaining("The organization has") });
   });
 
   it("keeps it requested without a final answer, with the reason and the time the job tries again", async () => {
