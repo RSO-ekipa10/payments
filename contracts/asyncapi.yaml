@@ -71,7 +71,7 @@ channels:
         $ref: '#/components/messages/TenantCreated'
   withdrawalRefunded:
     address: chance.trading.WithdrawalRefunded.{tenantId}
-    description: PROPOSAL. Consumed from the stream TRADING. Trading gave back the credits of a failed withdrawal; payments marks it refunded
+    description: Consumed from the stream TRADING. Trading gave back the credits of a failed withdrawal; payments marks it refunded
     parameters:
       tenantId:
         description: The tenant's id (UUID)
@@ -109,7 +109,7 @@ operations:
     action: receive
     channel:
       $ref: '#/channels/withdrawalRefunded'
-    summary: PROPOSAL. Marks the withdrawal refunded; the event id is stored in the same transaction
+    summary: Marks the withdrawal refunded; the event id is stored in the same transaction
 
 components:
   messages:
@@ -153,7 +153,7 @@ components:
         $ref: '#/components/schemas/TenantCreatedEvent'
     WithdrawalRefunded:
       name: WithdrawalRefunded
-      title: Withdrawal refunded (consumed, proposal)
+      title: Withdrawal refunded (consumed)
       contentType: application/json
       payload:
         $ref: '#/components/schemas/WithdrawalRefundedEvent'
@@ -389,7 +389,7 @@ components:
                   format: uuid
     WithdrawalRefundedEvent:
       description: |
-        PROPOSAL to the owner of trading. Published by trading on the stream `TRADING` (subject
+        Published by trading on the stream `TRADING` (subject
         `chance.trading.WithdrawalRefunded.<tenantId>`) once it gave back the credits of a withdrawal that payments
         reported as failed. Idempotent on trading's side: one event per withdrawal id.
       allOf:

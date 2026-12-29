@@ -227,9 +227,10 @@ paths:
         body>")`, checked over the body exactly as it arrived, in constant time, against every `v1` of the header; a `t`
         more than 300 seconds away from now is refused. The body is thin: it names the event and the object, nothing else.
 
-        Once the signature holds, the service stores the provider's event id (a repeat answers `200` with status
-        `duplicate` and changes nothing), reads the object back from the provider (`GET`) and acts on the state it
-        reads, never on the event's type. The ids in the object's metadata (tenant, and deposit or withdrawal) are
+        Once the signature holds, the service reads the object back from the provider (`GET`) and acts on the state it
+        reads, never on the event's type. With the change it stores the provider's event id: a repeat answers `200` with
+        status `duplicate` and changes nothing. While the object cannot be read, nothing is stored and the answer is
+        `503`, so the provider's next try counts. The ids in the object's metadata (tenant, and deposit or withdrawal) are
         trusted only after the signature check and the read-back.
       security: []
       parameters:

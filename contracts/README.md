@@ -6,7 +6,7 @@ These files come first and the code follows them; the tests fail where the two p
 |---|---|
 | `openapi.yaml` | OpenAPI 3.1: deposits, withdrawals, the provider webhook, the health probes, the bearer JWT scheme, `application/problem+json` errors, `Idempotency-Key`, and the `201`, `202`, `409`, `413`, `414`, `415` and `503` (with `Retry-After`) cases |
 | `asyncapi.yaml` | AsyncAPI 3.0: the four events payments publishes (DepositSucceeded, DepositFailed, WithdrawalSucceeded, WithdrawalFailed) and the two it consumes (TenantCreated, WithdrawalRefunded) |
-| `trading-debit.openapi.yaml` | **Proposal.** The debit that payments asks of trading in the withdrawal saga |
+| `trading-debit.openapi.yaml` | The debit that payments asks of trading in the withdrawal saga, over REST |
 | `external/trading-debit.proto` | Trading's own contract of the same debit over gRPC, the way payments debits by default; a copy (below), which the service loads at start |
 
 ## Copies of other services' contracts
@@ -57,12 +57,12 @@ currency field, no conversion: the provider is always called in `EUR`, and its c
 | `WithdrawalSucceeded` (`withdrawalId`, `tenantId`, `userId`, `amount`, `paidOutAt`) | audit | Record the payout |
 | `WithdrawalFailed` (`..., reason`: `forced`, `declined` or `payout_lost`) | trading, audit | The compensation: give the debited `amount` back to the user in one local transaction, once per `withdrawalId`, and publish `WithdrawalRefunded` |
 
-## Proposals for the owner of trading
+## What payments needs from trading
 
-Two things payments needs from trading were written down here first, as **proposals**. Trading has built both and
-tests itself against copies of the two files, so they change on both sides together or not at all.
+Two things were written down here first, since payments is the one that needs them. Trading has built both and tests
+itself against copies of the two files, so they change on both sides together or not at all.
 
-### Proposal 1: the debit call (`trading-debit.openapi.yaml`)
+### The debit call (`trading-debit.openapi.yaml`)
 
 `POST /v1/internal/debits` with `{withdrawalId, tenantId, userId, amount}`.
 
@@ -73,7 +73,7 @@ tests itself against copies of the two files, so they change on both sides toget
 - The caller authenticates with the Keycloak client-credentials token of the client `payments` (audience `chance`).
 - The route is internal; the gateway does not route `/v1/internal`.
 
-### Proposal 2: the event WithdrawalRefunded (`asyncapi.yaml`)
+### The event WithdrawalRefunded (`asyncapi.yaml`)
 
 Once trading has given back the credits of a withdrawal that payments reported as failed, it publishes
 `WithdrawalRefunded`:

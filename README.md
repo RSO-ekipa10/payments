@@ -4,8 +4,8 @@ The payments service of **Chance**: deposits and withdrawals of credits through 
 withdrawal saga with its refund. It starts from the tenants service's template: the same layout and tooling, token
 checks, RFC 9457 errors, health probes, and Clean Architecture layers that ESLint enforces.
 
-The contracts come first and are in [`contracts/`](contracts/README.md): the API, the events, and two proposals for the
-owner of trading.
+The contracts come first and are in [`contracts/`](contracts/README.md): the API, the events, and what payments
+needs from trading.
 
 ## Money
 
@@ -221,9 +221,8 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 | consumes | `TenantCreated`: the tenant gets its schema | `TENANTS` |
 | consumes | `WithdrawalRefunded`: the failed withdrawal becomes `refunded` | `TRADING`, subject `chance.trading.WithdrawalRefunded.<tenantId>` |
 
-The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) began as
-proposals to trading's owner, who has built both. The tests here run against a fake trading that does exactly what they
-say.
+The debit call (`contracts/trading-debit.openapi.yaml`) and `WithdrawalRefunded` (in `contracts/asyncapi.yaml`) were
+written down here and built by trading. The tests here run against a fake trading that does exactly what they say.
 
 Events are written to an outbox in the transaction of the change they report, and a relay publishes them in order
 (transactional outbox); one relay publishes at a time, even with several replicas. A consumed event is acknowledged
@@ -250,7 +249,7 @@ names what ended it: the provider's event id, or the job (`deposit-check`, `payo
 | `src/web` | Fastify routes, token checks, RFC 9457 problems, health probes |
 | `src/main.ts` | The composition root |
 | `migrations/shared`, `migrations/tenant` | The shared schema (outbox, inbox, provider events, tenant registry, exchange rates) and each tenant's (deposits, withdrawals) |
-| `contracts` | OpenAPI, AsyncAPI, the two proposals and the copy of trading's proto; contract tests hold the code to them |
+| `contracts` | OpenAPI, AsyncAPI, the debit over REST and the copy of trading's proto; contract tests hold the code to them |
 | `helm`, `Dockerfile`, `compose.yaml`, `.github` | Delivery and the local run |
 | `scripts/e2e-local.mjs` | The end-to-end run against `compose.yaml` (below) |
 
